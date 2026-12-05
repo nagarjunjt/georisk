@@ -102,6 +102,15 @@ export const state = {
   },
 };
 
+export function escapeHtml(val) {
+  return String(val ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
 export function getActiveRainData() {
   if (!state.studyArea) return state.demoRain;
   return state.weatherMode === 'demo' ? state.demoRain : state.studyArea.liveWeather;

@@ -1,7 +1,7 @@
 /** Leaflet 1.9.4 dual-map engine, basemaps, overlays, polygon drawing, and point inspector. */
 
 import { api } from './api.js';
-import { RISK_COLORS, state } from './state.js';
+import { RISK_COLORS, escapeHtml, state } from './state.js';
 
 let dashMap = null;
 let explorerMap = null;
@@ -154,7 +154,7 @@ export function renderMapLayers() {
           <div style="min-width:210px">
             <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:4px;">
               <span style="font-size:10px;font-weight:700;color:#64748b;text-transform:uppercase;">Grid Cell R${cell.row + 1}·C${cell.col + 1}</span>
-              <span style="font-size:10px;font-weight:800;color:#fff;background:${cell.color};padding:2px 8px;border-radius:999px;">${cell.riskClass}</span>
+              <span style="font-size:10px;font-weight:800;color:#fff;background:${cell.color};padding:2px 8px;border-radius:999px;">${escapeHtml(cell.riskClass)}</span>
             </div>
             <div style="font-size:13px;font-weight:800;color:#0f172a;margin-bottom:6px;">LSI Score: ${cell.lsi} / 5.00</div>
             <div style="font-size:11px;color:#475569;line-height:1.65;">
@@ -193,12 +193,12 @@ export function renderMapLayers() {
       marker.bindPopup(`
         <div style="min-width:200px">
           <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:4px;">
-            <span style="font-size:10px;font-weight:700;color:#64748b;text-transform:uppercase;">${pt.region}</span>
-            <span style="font-size:10px;font-weight:800;color:#fff;background:${fill};padding:2px 7px;border-radius:999px;">${pt.severity}</span>
+            <span style="font-size:10px;font-weight:700;color:#64748b;text-transform:uppercase;">${escapeHtml(pt.region)}</span>
+            <span style="font-size:10px;font-weight:800;color:#fff;background:${fill};padding:2px 7px;border-radius:999px;">${escapeHtml(pt.severity)}</span>
           </div>
-          <div style="font-size:13px;font-weight:800;color:#0f172a;margin-bottom:6px;">${pt.name}</div>
+          <div style="font-size:13px;font-weight:800;color:#0f172a;margin-bottom:6px;">${escapeHtml(pt.name)}</div>
           <div style="font-size:11px;color:#475569;line-height:1.65;">
-            <div><strong>Date:</strong> ${pt.date}</div>
+            <div><strong>Date:</strong> ${escapeHtml(pt.date)}</div>
             <div><strong>Coords:</strong> ${pt.lat.toFixed(4)}°N, ${pt.lng.toFixed(4)}°E</div>
             <div><strong>Slope:</strong> ${pt.slope}° &nbsp;|&nbsp; <strong>Trigger:</strong> ${pt.rain} mm</div>
           </div>

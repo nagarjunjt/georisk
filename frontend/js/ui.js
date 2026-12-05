@@ -7,6 +7,7 @@ import {
   PAGE_META,
   RISK_COLORS,
   computeAhpConsistencyRatio,
+  escapeHtml,
   getActiveRainData,
   state,
 } from './state.js';
@@ -20,7 +21,7 @@ export function showToast(message, type = 'info') {
       ? 'bg-emerald-950 text-emerald-50 border-emerald-500/40'
       : 'bg-slate-900 text-slate-50 border-slate-700';
   el.className = `pointer-events-auto px-4 py-3 rounded-xl border shadow-lg text-xs font-semibold flex items-center gap-2.5 transition-all duration-300 ${cls}`;
-  el.innerHTML = `<span class="w-2 h-2 rounded-full ${type === 'success' ? 'bg-emerald-400' : 'bg-teal-400'}"></span><span>${message}</span>`;
+  el.innerHTML = `<span class="w-2 h-2 rounded-full ${type === 'success' ? 'bg-emerald-400' : 'bg-teal-400'}"></span><span>${escapeHtml(message)}</span>`;
   container.appendChild(el);
   setTimeout(() => {
     el.style.opacity = '0';
@@ -148,9 +149,9 @@ export function renderPresetChips() {
   const html = (state.presets || [])
     .map(
       (p) => `
-      <button onclick="selectPreset('${p.id}')" class="px-3 py-1.5 rounded-xl border border-slate-200 hover:border-emerald-500 hover:bg-emerald-50 text-xs font-semibold text-slate-700 hover:text-emerald-800 transition flex items-center gap-1.5">
+      <button onclick="selectPreset('${escapeHtml(p.id)}')" class="px-3 py-1.5 rounded-xl border border-slate-200 hover:border-emerald-500 hover:bg-emerald-50 text-xs font-semibold text-slate-700 hover:text-emerald-800 transition flex items-center gap-1.5">
         <span class="w-1.5 h-1.5 rounded-full bg-emerald-500"></span>
-        ${p.shortLabel}
+        ${escapeHtml(p.shortLabel)}
       </button>`
     )
     .join('');
@@ -229,7 +230,7 @@ export function renderHeaderAndBanner() {
     tPill.textContent = `24h Rain: ${rain.current24h} mm · Risk Score: ${score.toFixed(2)}`;
     const desc = document.getElementById('warningBannerDesc');
     desc.className = isCritical ? 'text-xs sm:text-sm mt-0.5 text-red-900/85' : 'text-xs sm:text-sm mt-0.5 text-orange-950/80';
-    desc.innerHTML = `<strong>${state.computed.highRiskPct}%</strong> of ${state.studyArea.name} falls in High/Very High susceptibility zones (max slope <strong>${state.studyArea.demStats.maxSlope}°</strong>). Monitor steep road-cuts, drainage channels &amp; slope cracks closely.`;
+    desc.innerHTML = `<strong>${state.computed.highRiskPct}%</strong> of ${escapeHtml(state.studyArea.name)} falls in High/Very High susceptibility zones (max slope <strong>${state.studyArea.demStats.maxSlope}°</strong>). Monitor steep road-cuts, drainage channels &amp; slope cracks closely.`;
   } else {
     banner.classList.add('hidden');
   }
@@ -360,16 +361,16 @@ export function renderStudyAreaStats() {
           <div class="px-4 py-3 flex items-center justify-between gap-3 text-xs ${isActive ? 'bg-emerald-50/70' : 'bg-white hover:bg-slate-50'}">
             <div class="min-w-0">
               <div class="font-bold text-slate-900 truncate flex items-center gap-2">
-                <span>${item.name}</span>
+                <span>${escapeHtml(item.name)}</span>
                 ${isActive ? '<span class="px-1.5 py-0.5 rounded bg-emerald-600 text-white text-[9px] uppercase">Active</span>' : ''}
               </div>
-              <div class="text-[11px] text-slate-500">${item.source} · ${item.areaKm2.toLocaleString()} km² · Max Slope ${item.maxSlope}°</div>
+              <div class="text-[11px] text-slate-500">${escapeHtml(item.source)} · ${item.areaKm2.toLocaleString()} km² · Max Slope ${item.maxSlope}°</div>
             </div>
             <div class="flex items-center gap-1.5 shrink-0">
               ${
                 !isActive
-                  ? `<button onclick="activateSavedArea('${item.id}')" class="px-2.5 py-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-600 text-emerald-700 hover:text-white font-semibold transition">Load</button>
-                     <button onclick="deleteSavedArea('${item.id}')" class="px-2 py-1.5 rounded-lg bg-red-50 hover:bg-red-600 text-red-600 hover:text-white font-semibold transition" title="Delete saved area">✕</button>`
+                  ? `<button onclick="activateSavedArea('${escapeHtml(item.id)}')" class="px-2.5 py-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-600 text-emerald-700 hover:text-white font-semibold transition">Load</button>
+                     <button onclick="deleteSavedArea('${escapeHtml(item.id)}')" class="px-2 py-1.5 rounded-lg bg-red-50 hover:bg-red-600 text-red-600 hover:text-white font-semibold transition" title="Delete saved area">✕</button>`
                   : `<span class="text-[11px] font-semibold text-emerald-700">Loaded</span>`
               }
             </div>
@@ -445,17 +446,17 @@ export function renderInventoryTable() {
                 : 'bg-lime-100 text-lime-800';
             return `
               <tr class="hover:bg-slate-50/80 transition-colors">
-                <td class="py-3 px-4 font-semibold text-slate-800">${pt.name}</td>
-                <td class="py-3 px-4 text-slate-600">${pt.region}</td>
-                <td class="py-3 px-4 text-slate-500 font-mono text-[11px]">${pt.date}</td>
+                <td class="py-3 px-4 font-semibold text-slate-800">${escapeHtml(pt.name)}</td>
+                <td class="py-3 px-4 text-slate-600">${escapeHtml(pt.region)}</td>
+                <td class="py-3 px-4 text-slate-500 font-mono text-[11px]">${escapeHtml(pt.date)}</td>
                 <td class="py-3 px-4 text-slate-500 font-mono text-[11px]">${Number(pt.lat).toFixed(4)}, ${Number(pt.lng).toFixed(4)}</td>
                 <td class="py-3 px-4 font-semibold text-slate-700">${pt.slope}°</td>
                 <td class="py-3 px-4 font-semibold text-teal-700">${pt.rain} mm</td>
-                <td class="py-3 px-4"><span class="px-2.5 py-1 rounded-full text-[10px] font-bold ${bg}">${pt.severity}</span></td>
+                <td class="py-3 px-4"><span class="px-2.5 py-1 rounded-full text-[10px] font-bold ${bg}">${escapeHtml(pt.severity)}</span></td>
                 <td class="py-3 px-4 text-right whitespace-nowrap space-x-1">
-                  <button onclick="locateInventoryPoint(${pt.id})" class="px-2.5 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-600 text-emerald-700 hover:text-white font-semibold transition">Locate</button>
-                  <button onclick="editInventoryPoint(${pt.id})" class="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-700 text-slate-700 hover:text-white font-semibold transition">Edit</button>
-                  <button onclick="removeInventoryPoint(${pt.id})" class="px-2 py-1 rounded-lg bg-red-50 hover:bg-red-600 text-red-600 hover:text-white font-semibold transition" title="Delete record">✕</button>
+                  <button onclick="locateInventoryPoint(${Number(pt.id)})" class="px-2.5 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-600 text-emerald-700 hover:text-white font-semibold transition">Locate</button>
+                  <button onclick="editInventoryPoint(${Number(pt.id)})" class="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-700 text-slate-700 hover:text-white font-semibold transition">Edit</button>
+                  <button onclick="removeInventoryPoint(${Number(pt.id)})" class="px-2 py-1 rounded-lg bg-red-50 hover:bg-red-600 text-red-600 hover:text-white font-semibold transition" title="Delete record">✕</button>
                 </td>
               </tr>
             `;
@@ -520,10 +521,10 @@ export function renderReportsView() {
             .map(
               (s) => `
           <tr>
-            <td class="py-2 px-3 font-semibold text-slate-800">${s.studyAreaName}<div class="text-[10px] font-normal text-slate-400">${s.createdAt}</div></td>
+            <td class="py-2 px-3 font-semibold text-slate-800">${escapeHtml(s.studyAreaName)}<div class="text-[10px] font-normal text-slate-400">${escapeHtml(s.createdAt)}</div></td>
             <td class="py-2 px-3 font-mono">${s.rain24h} mm</td>
             <td class="py-2 px-3 font-mono font-bold">${Number(s.compositeScore).toFixed(2)}</td>
-            <td class="py-2 px-3"><span class="px-2 py-0.5 rounded-full text-[10px] font-bold ${s.overallRisk === 'CRITICAL' ? 'bg-red-100 text-red-700' : s.overallRisk === 'HIGH' ? 'bg-orange-100 text-orange-700' : 'bg-emerald-100 text-emerald-700'}">${s.overallRisk}</span></td>
+            <td class="py-2 px-3"><span class="px-2 py-0.5 rounded-full text-[10px] font-bold ${s.overallRisk === 'CRITICAL' ? 'bg-red-100 text-red-700' : s.overallRisk === 'HIGH' ? 'bg-orange-100 text-orange-700' : 'bg-emerald-100 text-emerald-700'}">${escapeHtml(s.overallRisk)}</span></td>
           </tr>
         `
             )
@@ -542,14 +543,14 @@ export function renderReportsView() {
               (a) => `
           <tr>
             <td class="py-2 px-3 text-slate-700">
-              <span class="font-bold text-slate-900">${a.studyAreaName}</span> (${a.severity})
-              <div class="text-[11px] text-slate-500">${a.message}</div>
+              <span class="font-bold text-slate-900">${escapeHtml(a.studyAreaName)}</span> (${escapeHtml(a.severity)})
+              <div class="text-[11px] text-slate-500">${escapeHtml(a.message)}</div>
             </td>
             <td class="py-2 px-3 whitespace-nowrap">
               ${
                 a.acknowledged
                   ? '<span class="px-2 py-0.5 rounded bg-slate-100 text-slate-500 text-[10px] font-bold">Acked</span>'
-                  : `<button onclick="acknowledgeAlert(${a.id})" class="px-2 py-1 rounded bg-orange-50 hover:bg-orange-500 text-orange-700 hover:text-white text-[10px] font-bold transition">Acknowledge</button>`
+                  : `<button onclick="acknowledgeAlert(${Number(a.id)})" class="px-2 py-1 rounded bg-orange-50 hover:bg-orange-500 text-orange-700 hover:text-white text-[10px] font-bold transition">Acknowledge</button>`
               }
             </td>
           </tr>

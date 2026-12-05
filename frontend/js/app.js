@@ -12,7 +12,7 @@ import {
   updateZoneOpacity,
   finishDrawPolygon,
 } from './map.js';
-import { DEFAULT_WEIGHTS, applyServerPayload, state } from './state.js';
+import { DEFAULT_WEIGHTS, applyServerPayload, escapeHtml, state } from './state.js';
 import {
   closeAddObservationModal,
   closeFeedModal,
@@ -75,7 +75,7 @@ async function searchNominatim(origin) {
   }
 
   drop.classList.remove('hidden');
-  drop.innerHTML = `<div class="p-4 text-xs text-slate-500 flex items-center gap-2"><svg class="w-4 h-4 animate-spin text-emerald-600" fill="none" viewBox="0 0 24 24"><circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle><path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v8H4z"></path></svg>Searching OpenStreetMap Nominatim for "${query}"...</div>`;
+  drop.innerHTML = `<div class="p-4 text-xs text-slate-500 flex items-center gap-2"><svg class="w-4 h-4 animate-spin text-emerald-600" fill="none" viewBox="0 0 24 24"><circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle><path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v8H4z"></path></svg>Searching OpenStreetMap Nominatim for "${escapeHtml(query)}"...</div>`;
 
   try {
     const data = await api.geocode(query);
@@ -89,8 +89,8 @@ async function searchNominatim(origin) {
           return `
             <button onclick="selectNominatimResult(${idx}, '${dropId}')" class="w-full text-left px-4 py-3 hover:bg-emerald-50/70 transition flex items-start justify-between gap-3 border-b border-slate-100 last:border-0">
               <div class="min-w-0">
-                <div class="text-xs font-bold text-slate-900 truncate">${shortTitle}</div>
-                <div class="text-[11px] text-slate-500 truncate mt-0.5">${item.display_name}</div>
+                <div class="text-xs font-bold text-slate-900 truncate">${escapeHtml(shortTitle)}</div>
+                <div class="text-[11px] text-slate-500 truncate mt-0.5">${escapeHtml(item.display_name)}</div>
               </div>
               <span class="px-2 py-0.5 rounded-md text-[10px] font-bold shrink-0 ${hasPoly ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-100 text-slate-600'}">
                 ${hasPoly ? 'GeoJSON Boundary' : 'BBox / Buffer'}
@@ -101,7 +101,7 @@ async function searchNominatim(origin) {
         .join('');
     } else if (data.live) {
       document.getElementById('statusGeoBadge').textContent = 'Nominatim Live';
-      drop.innerHTML = `<div class="p-4 text-xs text-slate-500">No matches found for "${query}". Try adding a state or country (e.g. "Munnar, Kerala").</div>`;
+      drop.innerHTML = `<div class="p-4 text-xs text-slate-500">No matches found for "${escapeHtml(query)}". Try adding a state or country (e.g. "Munnar, Kerala").</div>`;
     } else if (data.fallbackPresets && data.fallbackPresets.length > 0) {
       document.getElementById('statusGeoBadge').textContent = 'Preset Fallback';
       drop.innerHTML =
@@ -109,10 +109,10 @@ async function searchNominatim(origin) {
         data.fallbackPresets
           .map(
             (p) => `
-          <button onclick="selectPreset('${p.id}'); document.getElementById('${dropId}').classList.add('hidden'); closeFeedModal();" class="w-full text-left px-4 py-3 hover:bg-emerald-50 transition flex items-center justify-between">
+          <button onclick="selectPreset('${escapeHtml(p.id)}'); document.getElementById('${dropId}').classList.add('hidden'); closeFeedModal();" class="w-full text-left px-4 py-3 hover:bg-emerald-50 transition flex items-center justify-between">
             <div>
-              <div class="text-xs font-bold text-slate-900">${p.name}</div>
-              <div class="text-[11px] text-slate-500">${p.region}</div>
+              <div class="text-xs font-bold text-slate-900">${escapeHtml(p.name)}</div>
+              <div class="text-[11px] text-slate-500">${escapeHtml(p.region)}</div>
             </div>
             <span class="px-2 py-0.5 rounded-md bg-emerald-100 text-emerald-800 text-[10px] font-bold">Preset</span>
           </button>
@@ -124,7 +124,7 @@ async function searchNominatim(origin) {
       drop.innerHTML = `<div class="p-4 text-xs text-amber-700 bg-amber-50">Nominatim service unavailable. Select a Quick Preset, upload a GeoJSON, or enter Coordinates &amp; Radius instead.</div>`;
     }
   } catch (err) {
-    drop.innerHTML = `<div class="p-4 text-xs text-amber-700 bg-amber-50">Geocoder error: ${err.message}</div>`;
+    drop.innerHTML = `<div class="p-4 text-xs text-amber-700 bg-amber-50">Geocoder error: ${escapeHtml(err.message)}</div>`;
   }
 }
 
@@ -464,13 +464,19 @@ Object.assign(window, {
 document.addEventListener('click', (e) => {
   const pop = document.getElementById('dashLayersPopover');
   const btn = document.getElementById('dashLayersBtn');
-  if (pop && !pop.classList.contains('hidden') && !pop.contains(e.target) && !btn.contains(e.target)) {
+  if (pop && !pop.classList.contains('hidden') && !pop.contains(e.target) && (!btn || !btn.contains(e.target))) {
     pop.classList.add('hidden');
   }
   const gDrop = document.getElementById('globalSearchDropdown');
   const gInput = document.getElementById('globalSearchInput');
   const gBtn = document.getElementById('globalSearchBtn');
-  if (gDrop && !gDrop.classList.contains('hidden') && !gDrop.contains(e.target) && !gInput.contains(e.target) && !gBtn.contains(e.target)) {
+  if (
+    gDrop &&
+    !gDrop.classList.contains('hidden') &&
+    !gDrop.contains(e.target) &&
+    (!gInput || !gInput.contains(e.target)) &&
+    (!gBtn || !gBtn.contains(e.target))
+  ) {
     gDrop.classList.add('hidden');
   }
 });

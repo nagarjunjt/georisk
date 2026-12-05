@@ -104,16 +104,19 @@ export function renderAllCharts() {
     },
   });
 
-  // 4. ROC-AUC Validation Curve
-  const auc = state.computed.rocAuc || 0.84;
+  // 4. ROC-AUC Validation Curve (calibrated to computed AUC: TPR = FPR^(1/AUC - 1))
+  const auc = Math.min(0.98, Math.max(0.51, state.computed.rocAuc || 0.84));
+  const fprPoints = [0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0];
+  const exponent = 1 / auc - 1;
+  const tprPoints = fprPoints.map((x) => Number(Math.pow(x, exponent).toFixed(3)));
   createOrUpdateChart('rocChart', {
     type: 'line',
     data: {
-      labels: ['0.0', '0.1', '0.2', '0.3', '0.4', '0.5', '0.6', '0.7', '0.8', '0.9', '1.0'],
+      labels: fprPoints.map((x) => x.toFixed(1)),
       datasets: [
         {
           label: `AHP Susceptibility Model (AUC = ${auc.toFixed(2)})`,
-          data: [0.00, 0.36, 0.58, 0.72, 0.81, 0.87, 0.92, 0.95, 0.97, 0.99, 1.00],
+          data: tprPoints,
           borderColor: '#0d9488',
           backgroundColor: 'rgba(13, 148, 136, 0.15)',
           fill: true,

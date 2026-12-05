@@ -175,6 +175,27 @@ class GeoRiskBackendTestCase(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertIn("text/css", ctype)
 
+    def test_ahp_normalization_and_decimal_inventory(self):
+        # Uneven weights should still normalize cleanly to 1.00
+        status, _, ahp_res = self._request(
+            "PUT",
+            "/api/config/ahp",
+            {"weights": {"slope": 0.33, "rainfall": 0.33, "lulc": 0.33, "geology": 0.33, "soil": 0.33, "drainage": 0.33}},
+        )
+        self.assertEqual(status, 200)
+        total_w = round(sum(ahp_res["config"]["weights"].values()), 2)
+        self.assertEqual(total_w, 1.00)
+
+        # Decimal slope/rain should round cleanly instead of failing int()
+        status, _, created = self._request(
+            "POST",
+            "/api/inventory",
+            {"name": "Decimal Slope Test", "lat": 12.40, "lng": 75.70, "slope": "34.6", "rain": "95.4"},
+        )
+        self.assertEqual(status, 201)
+        self.assertEqual(created["item"]["slope"], 35)
+        self.assertEqual(created["item"]["rain"], 95)
+
 
 if __name__ == "__main__":
     unittest.main()

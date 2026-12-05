@@ -155,11 +155,7 @@ class GeoRiskService:
         if hotspots is None:
             hotspots = generate_dem_hotspots(name, cells, rain_for_hotspots)
 
-        # Recompute with inventory points for Hit Rate / ROC-AUC
-        cells, computed = compute_susceptibility(
-            cells, dem_stats, area_km2, live_weather, cfg["weatherMode"], cfg["weights"], cfg["thresholds"], hotspots
-        )
-
+        # Persist study area & initial hotspots (if none exist yet), then compute against true DB inventory
         saved = self.db.save_study_area(
             area_id=area_id,
             name=name,
@@ -176,13 +172,15 @@ class GeoRiskService:
             live_weather=live_weather,
             hotspots=hotspots,
             set_active=True,
-            computed=computed,
+            computed=None,
             weights=cfg["weights"],
             weather_mode=cfg["weatherMode"],
         )
 
-        # Refresh computed against persisted inventory
         saved, inventory, computed = self._compute_for_area(saved, cfg)
+        self.db.record_snapshot_and_alert(
+            saved["id"], saved["name"], cfg["weatherMode"], saved["liveWeather"], computed, cfg["weights"]
+        )
         return {
             "config": cfg,
             "cr": compute_ahp_consistency_ratio(cfg["weights"]),
@@ -218,15 +216,13 @@ class GeoRiskService:
         for k in FACTOR_KEYS:
             cleaned_weights[k] = max(0.01, float(raw_weights.get(k, DEFAULT_WEIGHTS[k])))
         total = sum(cleaned_weights.values()) or 1.0
-        # Normalize to sum 1.00 cleanly
-        running = 0.0
-        for idx, k in enumerate(FACTOR_KEYS):
-            if idx == len(FACTOR_KEYS) - 1:
-                cleaned_weights[k] = round(max(0.01, 1.0 - running), 2)
-            else:
-                val = round(cleaned_weights[k] / total, 2)
-                cleaned_weights[k] = val
-                running += val
+        # Normalize to sum 1.00 cleanly without overshoot
+        normalized = {k: round(max(0.01, cleaned_weights[k] / total), 2) for k in FACTOR_KEYS}
+        diff = round(1.0 - sum(normalized.values()), 2)
+        if diff != 0.0:
+            max_key = max(FACTOR_KEYS, key=lambda k: normalized[k])
+            normalized[max_key] = round(max(0.01, normalized[max_key] + diff), 2)
+        cleaned_weights = normalized
 
         raw_thresh = payload.get("thresholds") or cfg["thresholds"]
         cleaned_thresh = {
@@ -236,6 +232,8 @@ class GeoRiskService:
 
         cfg = self.db.update_config(weights=cleaned_weights, thresholds=cleaned_thresh)
         area = self.db.get_study_area(cfg["activeStudyAreaId"])
+        if not area:
+            raise ValueError("No active study area found.")
         area, inventory, computed = self._compute_for_area(area, cfg)
         self.db.record_snapshot_and_alert(
             area["id"], area["name"], cfg["weatherMode"], area["liveWeather"], computed, cfg["weights"]
@@ -255,6 +253,8 @@ class GeoRiskService:
             raise ValueError("weatherMode must be 'demo' or 'live'.")
         cfg = self.db.update_config(weather_mode=mode)
         area = self.db.get_study_area(cfg["activeStudyAreaId"])
+        if not area:
+            raise ValueError("No active study area found.")
         area, inventory, computed = self._compute_for_area(area, cfg)
         self.db.record_snapshot_and_alert(
             area["id"], area["name"], cfg["weatherMode"], area["liveWeather"], computed, cfg["weights"]
@@ -313,7 +313,7 @@ def make_handler(service: GeoRiskService, frontend_dir: Path = FRONTEND_DIR):
                 clean = "/index.html"
             target = (frontend_dir / clean.lstrip("/")).resolve()
             root = frontend_dir.resolve()
-            if not str(target).startswith(str(root)) or not target.is_file():
+            if not target.is_relative_to(root) or not target.is_file():
                 self._send_json(404, {"error": "Not found"})
                 return
             mime, _ = mimetypes.guess_type(str(target))
@@ -390,6 +390,9 @@ def make_handler(service: GeoRiskService, frontend_dir: Path = FRONTEND_DIR):
                     lng = float((qs.get("lng") or ["0"])[0])
                     cfg = service.db.get_config()
                     area = service.db.get_study_area(cfg["activeStudyAreaId"])
+                    if not area:
+                        self._send_json(404, {"error": "No active study area"})
+                        return
                     area, _, _ = service._compute_for_area(area, cfg)
                     info = inspect_point(lat, lng, area["demGrid"], area["name"])
                     if not info:
@@ -457,11 +460,14 @@ def make_handler(service: GeoRiskService, frontend_dir: Path = FRONTEND_DIR):
                 if path == "/api/inventory":
                     cfg = service.db.get_config()
                     area_id = body.get("studyAreaId") or cfg["activeStudyAreaId"]
+                    area = service.db.get_study_area(area_id)
+                    if not area:
+                        self._send_json(404, {"error": "Study area not found"})
+                        return
                     for req_field in ("name", "lat", "lng", "slope", "rain"):
                         if body.get(req_field) in (None, ""):
                             raise ValueError(f"Missing required field: {req_field}")
                     created = service.db.add_inventory_event(area_id, body)
-                    area = service.db.get_study_area(area_id)
                     area, inventory, computed = service._compute_for_area(area, cfg)
                     self._send_json(201, {"item": created, "inventory": inventory, "computed": computed})
                     return
