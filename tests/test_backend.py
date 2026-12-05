@@ -1,0 +1,180 @@
+"""Unit and HTTP API integration tests for GeoRisk full-stack backend."""
+
+import json
+import tempfile
+import threading
+import unittest
+import urllib.request
+from http.server import ThreadingHTTPServer
+from pathlib import Path
+
+from backend.config import DEFAULT_WEIGHTS
+from backend.db import GeoRiskDatabase
+from backend.gis_engine import compute_ahp_consistency_ratio, compute_polygon_area_km2
+from backend.presets import create_circle_geojson
+from backend.server import GeoRiskService, make_handler
+
+
+class GeoRiskBackendTestCase(unittest.TestCase):
+    """Tests GIS calculations, SQLite persistence, and all REST API routes."""
+
+    def setUp(self):
+        self.tmpdir = tempfile.TemporaryDirectory()
+        self.db_path = Path(self.tmpdir.name) / "test_georisk.db"
+        self.db = GeoRiskDatabase(db_path=self.db_path)
+        self.service = GeoRiskService(db=self.db, allow_external_network=False)
+        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(self.service))
+        self.port = self.httpd.server_address[1]
+        self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
+        self.thread.start()
+
+    def tearDown(self):
+        self.httpd.shutdown()
+        self.httpd.server_close()
+        self.tmpdir.cleanup()
+
+    def _request(self, method, path, body=None):
+        url = f"http://127.0.0.1:{self.port}{path}"
+        data = json.dumps(body).encode("utf-8") if body is not None else None
+        headers = {"Content-Type": "application/json"} if body is not None else {}
+        req = urllib.request.Request(url, data=data, headers=headers, method=method)
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            raw = resp.read().decode("utf-8")
+            ctype = resp.headers.get("Content-Type", "")
+            return resp.status, ctype, json.loads(raw) if "application/json" in ctype else raw
+
+    def test_ahp_consistency_and_polygon_area(self):
+        cr = compute_ahp_consistency_ratio(DEFAULT_WEIGHTS)
+        self.assertLess(cr, 0.10)
+        circle = create_circle_geojson(12.355, 75.735, 10, sides=32)
+        area = compute_polygon_area_km2(circle)
+        self.assertGreater(area, 280)
+        self.assertLess(area, 340)
+
+    def test_health_and_bootstrap(self):
+        status, _, health = self._request("GET", "/api/health")
+        self.assertEqual(status, 200)
+        self.assertEqual(health["status"], "ok")
+
+        status, _, boot = self._request("GET", "/api/bootstrap")
+        self.assertEqual(status, 200)
+        self.assertEqual(boot["studyArea"]["id"], "kodagu")
+        self.assertEqual(len(boot["studyArea"]["demGrid"]), 25)
+        self.assertEqual(len(boot["inventory"]), 12)
+        self.assertEqual(len(boot["presets"]), 8)
+
+    def test_analyze_preset_and_custom_buffer_and_switch(self):
+        status, _, wayanad = self._request("POST", "/api/study-areas/analyze", {"presetId": "wayanad"})
+        self.assertEqual(status, 200)
+        self.assertEqual(wayanad["studyArea"]["id"], "wayanad")
+        self.assertEqual(len(wayanad["inventory"]), 5)
+
+        status, _, custom = self._request(
+            "POST",
+            "/api/study-areas/analyze",
+            {"name": "Shiradi Ghat", "source": "Coords & Radius", "lat": 12.825, "lng": 75.605, "radiusKm": 12},
+        )
+        self.assertEqual(status, 200)
+        custom_id = custom["studyArea"]["id"]
+        self.assertEqual(len(custom["inventory"]), 6)
+
+        # Reactivate Kodagu and delete custom area
+        status, _, reactivated = self._request("POST", "/api/study-areas/kodagu/activate")
+        self.assertEqual(status, 200)
+        self.assertEqual(reactivated["studyArea"]["id"], "kodagu")
+
+        status, _, deleted = self._request("DELETE", f"/api/study-areas/{custom_id}")
+        self.assertEqual(status, 200)
+        self.assertTrue(deleted["deleted"])
+
+    def test_inventory_crud_and_persistence(self):
+        # Create
+        status, _, created = self._request(
+            "POST",
+            "/api/inventory",
+            {
+                "name": "Test Ghat Tension Crack",
+                "region": "Field Survey",
+                "lat": 12.45,
+                "lng": 75.68,
+                "slope": 37,
+                "rain": 110,
+                "severity": "Very High",
+            },
+        )
+        self.assertEqual(status, 201)
+        new_id = created["item"]["id"]
+        self.assertEqual(len(created["inventory"]), 13)
+
+        # Update
+        status, _, updated = self._request(
+            "PUT",
+            f"/api/inventory/{new_id}",
+            {"severity": "High", "slope": 33},
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(updated["item"]["severity"], "High")
+        self.assertEqual(updated["item"]["slope"], 33)
+
+        # Delete
+        status, _, deleted = self._request("DELETE", f"/api/inventory/{new_id}")
+        self.assertEqual(status, 200)
+        self.assertEqual(len(deleted["inventory"]), 12)
+
+    def test_ahp_config_weather_mode_inspect_and_exports(self):
+        # Update AHP weights
+        status, _, ahp_res = self._request(
+            "PUT",
+            "/api/config/ahp",
+            {
+                "weights": {"slope": 0.40, "rainfall": 0.25, "lulc": 0.10, "geology": 0.10, "soil": 0.10, "drainage": 0.05},
+                "thresholds": {"rainMm": 55, "riskScore": 0.65},
+            },
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(ahp_res["config"]["weights"]["slope"], 0.40)
+
+        # Switch weather mode
+        status, _, wx_res = self._request("PUT", "/api/config/weather-mode", {"weatherMode": "live"})
+        self.assertEqual(status, 200)
+        self.assertEqual(wx_res["config"]["weatherMode"], "live")
+
+        # Point inspect
+        status, _, pt = self._request("GET", "/api/point-inspect?lat=12.45&lng=75.70")
+        self.assertEqual(status, 200)
+        self.assertIn("lsi", pt)
+        self.assertIn("slope", pt)
+
+        # Exports
+        status, _, geojson_raw = self._request("GET", "/api/export/kodagu/geojson")
+        self.assertEqual(status, 200)
+        fc = json.loads(geojson_raw)
+        self.assertEqual(fc["type"], "FeatureCollection")
+        self.assertGreater(len(fc["features"]), 1)
+
+        status, _, csv_raw = self._request("GET", "/api/export/kodagu/csv")
+        self.assertEqual(status, 200)
+        self.assertIn("Slope_Deg", csv_raw)
+
+        status, _, rep = self._request("GET", "/api/export/kodagu/json")
+        self.assertEqual(status, 200)
+        self.assertEqual(rep["studyArea"]["id"], "kodagu")
+
+    def test_static_frontend_served(self):
+        status, ctype, html = self._request("GET", "/")
+        self.assertEqual(status, 200)
+        self.assertIn("text/html", ctype)
+        self.assertIn("GeoRisk", html)
+
+        status, ctype, js = self._request("GET", "/js/app.js")
+        self.assertEqual(status, 200)
+        self.assertIn("javascript", ctype)
+        self.assertIn("bootstrap", js)
+
+        status, ctype, css = self._request("GET", "/css/styles.css")
+        self.assertEqual(status, 200)
+        self.assertIn("text/css", ctype)
+
+
+if __name__ == "__main__":
+    unittest.main()
