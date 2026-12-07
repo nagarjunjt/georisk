@@ -1,6 +1,7 @@
 /** Main full-stack GeoRisk frontend bootstrap & event controllers. */
 
-import { api } from './api.js';
+import { api, isStaticMode } from './api.js';
+import { buildStaticExport } from './static_engine.js';
 import {
   configureMapCallbacks,
   flyToInventoryMarker,
@@ -450,22 +451,45 @@ async function acknowledgeAlert(id) {
   }
 }
 
-function exportActiveGeoJson() {
+function triggerBlobDownload(filename, mime, content) {
+  const blob = new Blob([content], { type: mime });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+}
+
+function runExport(fmt, label) {
   if (!state.studyArea) return;
-  window.location.href = `/api/export/${encodeURIComponent(state.studyArea.id)}/geojson`;
-  showToast('Downloading QGIS-ready GeoJSON...', 'success');
+  if (isStaticMode()) {
+    const cfg = {
+      weatherMode: state.weatherMode,
+      weights: state.weights,
+      thresholds: state.thresholds,
+      manualRain: state.manualRain,
+    };
+    const file = buildStaticExport(fmt, state.studyArea, cfg, state.computed, state.inventory);
+    triggerBlobDownload(file.filename, file.mime, file.content);
+  } else {
+    window.location.href = `/api/export/${encodeURIComponent(state.studyArea.id)}/${fmt}`;
+  }
+  showToast(label, 'success');
+}
+
+function exportActiveGeoJson() {
+  runExport('geojson', 'Downloading QGIS-ready GeoJSON...');
 }
 
 function downloadInventoryCsv() {
-  if (!state.studyArea) return;
-  window.location.href = `/api/export/${encodeURIComponent(state.studyArea.id)}/csv`;
-  showToast('Downloading Landslide Inventory CSV...', 'success');
+  runExport('csv', 'Downloading Landslide Inventory CSV...');
 }
 
 function exportJsonReport() {
-  if (!state.studyArea) return;
-  window.location.href = `/api/export/${encodeURIComponent(state.studyArea.id)}/json`;
-  showToast('Downloading full JSON analysis report...', 'success');
+  runExport('json', 'Downloading full JSON analysis report...');
 }
 
 function startDrawOnExplorer() {

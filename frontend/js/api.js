@@ -1,4 +1,17 @@
-/** REST API client for the GeoRisk Python/SQLite backend. */
+/**
+ * REST API client for the GeoRisk Python/SQLite backend,
+ * with automatic client-side fallback when hosted statically on GitHub Pages.
+ */
+
+import { staticEngine } from './static_engine.js';
+
+let staticMode =
+  typeof window !== 'undefined' &&
+  (window.location.hostname.endsWith('github.io') || window.location.protocol === 'file:');
+
+export function isStaticMode() {
+  return staticMode;
+}
 
 async function request(path, options = {}) {
   const res = await fetch(path, {
@@ -12,30 +25,93 @@ async function request(path, options = {}) {
   return data;
 }
 
+async function callBackendOrStatic(staticFn, path, options) {
+  if (staticMode) return staticFn();
+  return request(path, options);
+}
+
 export const api = {
-  health: () => request('/api/health'),
-  bootstrap: () => request('/api/bootstrap'),
-  geocode: (query) => request(`/api/geocode?q=${encodeURIComponent(query)}`),
+  health: () => callBackendOrStatic(() => staticEngine.health(), '/api/health'),
+  bootstrap: async () => {
+    if (staticMode) return staticEngine.bootstrap();
+    try {
+      const res = await fetch('/api/bootstrap', { headers: { 'Content-Type': 'application/json' } });
+      const ctype = res.headers.get('content-type') || '';
+      if (!res.ok || !ctype.includes('application/json')) {
+        staticMode = true;
+        return staticEngine.bootstrap();
+      }
+      return await res.json();
+    } catch {
+      staticMode = true;
+      return staticEngine.bootstrap();
+    }
+  },
+  geocode: (query) =>
+    callBackendOrStatic(() => staticEngine.geocode(query), `/api/geocode?q=${encodeURIComponent(query)}`),
   analyzeStudyArea: (payload) =>
-    request('/api/study-areas/analyze', { method: 'POST', body: JSON.stringify(payload) }),
+    callBackendOrStatic(
+      () => staticEngine.analyzeStudyArea(payload),
+      '/api/study-areas/analyze',
+      { method: 'POST', body: JSON.stringify(payload) }
+    ),
   activateStudyArea: (id) =>
-    request(`/api/study-areas/${encodeURIComponent(id)}/activate`, { method: 'POST' }),
+    callBackendOrStatic(
+      () => staticEngine.activateStudyArea(id),
+      `/api/study-areas/${encodeURIComponent(id)}/activate`,
+      { method: 'POST' }
+    ),
   deleteStudyArea: (id) =>
-    request(`/api/study-areas/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+    callBackendOrStatic(
+      () => staticEngine.deleteStudyArea(id),
+      `/api/study-areas/${encodeURIComponent(id)}`,
+      { method: 'DELETE' }
+    ),
   saveAhpConfig: (payload) =>
-    request('/api/config/ahp', { method: 'PUT', body: JSON.stringify(payload) }),
+    callBackendOrStatic(
+      () => staticEngine.saveAhpConfig(payload),
+      '/api/config/ahp',
+      { method: 'PUT', body: JSON.stringify(payload) }
+    ),
   saveManualRainfall: (payload) =>
-    request('/api/config/rainfall', { method: 'PUT', body: JSON.stringify(payload) }),
+    callBackendOrStatic(
+      () => staticEngine.saveManualRainfall(payload),
+      '/api/config/rainfall',
+      { method: 'PUT', body: JSON.stringify(payload) }
+    ),
   setWeatherMode: (weatherMode) =>
-    request('/api/config/weather-mode', { method: 'PUT', body: JSON.stringify({ weatherMode }) }),
+    callBackendOrStatic(
+      () => staticEngine.setWeatherMode(weatherMode),
+      '/api/config/weather-mode',
+      { method: 'PUT', body: JSON.stringify({ weatherMode }) }
+    ),
   createInventory: (payload) =>
-    request('/api/inventory', { method: 'POST', body: JSON.stringify(payload) }),
+    callBackendOrStatic(
+      () => staticEngine.createInventory(payload),
+      '/api/inventory',
+      { method: 'POST', body: JSON.stringify(payload) }
+    ),
   updateInventory: (id, payload) =>
-    request(`/api/inventory/${id}`, { method: 'PUT', body: JSON.stringify(payload) }),
+    callBackendOrStatic(
+      () => staticEngine.updateInventory(id, payload),
+      `/api/inventory/${id}`,
+      { method: 'PUT', body: JSON.stringify(payload) }
+    ),
   deleteInventory: (id) =>
-    request(`/api/inventory/${id}`, { method: 'DELETE' }),
+    callBackendOrStatic(
+      () => staticEngine.deleteInventory(id),
+      `/api/inventory/${id}`,
+      { method: 'DELETE' }
+    ),
   inspectPoint: (lat, lng) =>
-    request(`/api/point-inspect?lat=${encodeURIComponent(lat)}&lng=${encodeURIComponent(lng)}`),
+    callBackendOrStatic(
+      () => staticEngine.inspectPoint(lat, lng),
+      `/api/point-inspect?lat=${encodeURIComponent(lat)}&lng=${encodeURIComponent(lng)}`
+    ),
   acknowledgeAlert: (id) =>
-    request(`/api/alerts/${id}/ack`, { method: 'POST' }),
+    callBackendOrStatic(
+      () => staticEngine.acknowledgeAlert(id),
+      `/api/alerts/${id}/ack`,
+      { method: 'POST' }
+    ),
 };

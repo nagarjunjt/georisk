@@ -1,5 +1,6 @@
 /** UI renderers, modals, AHP sliders, inventory CRUD table, and toasts. */
 
+import { isStaticMode } from './api.js';
 import { renderAllCharts } from './charts.js';
 import { fitMapsToStudyArea, invalidateAllMaps, renderMapLayers } from './map.js';
 import {
@@ -170,7 +171,7 @@ export function renderHeaderAndBanner() {
   document.getElementById('mapOverlayTitle').textContent = state.studyArea.name;
   document.getElementById('mapOverlayMeta').textContent = `Local DEM Grid · ${state.studyArea.areaKm2.toLocaleString()} km²`;
 
-  document.getElementById('statusBackendBadge').textContent = 'SQLite Ready';
+  document.getElementById('statusBackendBadge').textContent = isStaticMode() ? 'Browser Store' : 'SQLite Ready';
   document.getElementById('statusDemBadge').textContent = state.allowExternalNetwork && state.studyArea.demLive ? '90m Live' : 'Offline DEM';
   document.getElementById('statusDemBadge').className = 'font-semibold text-emerald-300';
   document.getElementById('statusWeatherBadge').textContent = `${rain.current24h} mm (User)`;
