@@ -3,7 +3,7 @@
 import math
 from datetime import datetime, timezone
 
-from .config import FACTOR_KEYS, MONSOON_DEMO_RAIN, RISK_COLORS
+from .config import DEFAULT_MANUAL_RAIN, FACTOR_KEYS, MONSOON_DEMO_RAIN, RISK_COLORS, SOIL_PRESETS
 from .presets import create_circle_geojson
 
 
@@ -292,12 +292,151 @@ def compute_ahp_consistency_ratio(weights_obj):
     return round(max(0.012, ci / 1.24), 3)
 
 
-def compute_susceptibility(dem_grid, dem_stats, area_km2, live_weather, weather_mode, weights, thresholds, inventory=None):
-    """Compute per-cell LSI, overall risk score, class distribution, and validation metrics."""
-    rain = MONSOON_DEMO_RAIN if weather_mode == "demo" else live_weather
+def resolve_rainfall(weather_mode, manual_rain=None, live_weather=None):
+    """Select the active rainfall dictionary for manual, demo, or live modes."""
+    if weather_mode == "manual":
+        return manual_rain or DEFAULT_MANUAL_RAIN
+    if weather_mode == "demo":
+        return MONSOON_DEMO_RAIN
+    return live_weather or manual_rain or DEFAULT_MANUAL_RAIN
+
+
+PRESET_SOIL_PROFILES = {
+    "kodagu": ("laterite", "Western Ghats humid tropical lateritic soil"),
+    "wayanad": ("laterite", "Western Ghats tropical lateritic clay-loam"),
+    "chikkamagaluru": ("laterite", "Malnad humid lateritic slope profile"),
+    "shivamogga": ("laterite", "Sahyadri lateritic forest regolith"),
+    "gaganbawada": ("laterite", "Konkan–Sahyadri basaltic laterite"),
+    "idukki": ("clay", "High-Range deeply weathered clayey overburden"),
+    "nilgiris": ("clay", "Nilgiri deeply weathered lithomargic clay"),
+    "joshimath": ("sandy", "Himalayan colluvial sandy-silty debris"),
+}
+
+
+def detect_soil_type(preset_id=None, centroid=None, dem_stats=None):
+    """Auto-detect geotechnical soil class from preset region, coordinates, and DEM terrain."""
+    if preset_id and preset_id in PRESET_SOIL_PROFILES:
+        return PRESET_SOIL_PROFILES[preset_id]
+
+    lat = float(centroid[0]) if centroid and len(centroid) >= 2 else 12.35
+    lng = float(centroid[1]) if centroid and len(centroid) >= 2 else 75.73
+    mean_elev = float((dem_stats or {}).get("meanElev", 650))
+    mean_slope = float((dem_stats or {}).get("meanSlope", 18.0))
+    max_slope = float((dem_stats or {}).get("maxSlope", 28.0))
+
+    if lat >= 25.0 or mean_elev >= 1700.0:
+        return "sandy", "High-altitude / Himalayan colluvial sandy-silty regolith"
+    if 8.0 <= lat <= 20.5 and 72.5 <= lng <= 78.2 and mean_elev < 1100.0:
+        return "laterite", "Humid tropical Western Ghats lateritic belt"
+    if mean_elev >= 1100.0 or mean_slope < 16.0:
+        return "clay", "Highland / plateau deeply weathered clayey soil"
+    if max_slope >= 32.0:
+        return "sandy", "Steep fractured colluvial slope regolith"
+    if mean_slope >= 18.0:
+        return "laterite", "Moderately steep lateritic hill terrain"
+    return "clay", "Fine-grained weathered clayey terrain"
+
+
+def compute_factor_of_safety(slope_deg, current_24h_rain, soil_type="laterite"):
+    """Compute infinite-slope geotechnical Factor of Safety (Fs) under rainfall saturation."""
+    soil = SOIL_PRESETS.get(soil_type, SOIL_PRESETS["laterite"])
+    beta = math.radians(max(1.0, min(60.0, float(slope_deg))))
+    phi = math.radians(soil["phi"])
+    z = 2.5
+    m = min(1.0, max(0.05, float(current_24h_rain) / 160.0))
+    gamma_w = 9.81
+    cos_b = math.cos(beta)
+    sin_b = max(0.02, math.sin(beta))
+    normal_stress = (soil["gamma"] * z - m * gamma_w * z) * cos_b * cos_b
+    fs = (soil["cohesionKpa"] + max(0.0, normal_stress) * math.tan(phi)) / (soil["gamma"] * z * sin_b * cos_b)
+    fs = round(max(0.35, min(3.5, fs)), 2)
+    status = "Unstable" if fs < 1.0 else "Marginal" if fs < 1.35 else "Stable"
+    return fs, status
+
+
+def _score_cell_factors(cell, min_elev, elev_span, rain_24h, soil_pct, weights):
+    """Compute the 6 factor ratings and weighted LSI for one grid cell."""
+    rain_base_rating = min(4.85, max(1.2, 1.15 + (rain_24h / 26.0)))
+    soil_base_rating = min(4.9, max(1.3, 1.2 + (soil_pct / 14.0)))
+    elev_norm = (cell["elev"] - min_elev) / elev_span
+
+    r_slope = min(5.0, max(1.0, 1.0 + (cell["slope"] / 9.2)))
+    r_rain = min(5.0, max(1.0, rain_base_rating * (0.86 + 0.28 * elev_norm)))
+
+    lulc_noise = math.sin(cell["lat"] * 55 + cell["lng"] * 40) * 0.5 + 0.5
+    r_lulc = min(5.0, max(1.2, 1.6 + (cell["slope"] / 22.0) + lulc_noise * 1.4))
+
+    geo_noise = math.cos(cell["lat"] * 42 - cell["lng"] * 38) * 0.5 + 0.5
+    r_geo = min(5.0, max(1.3, 1.8 + elev_norm * 1.6 + geo_noise * 1.2))
+
+    r_soil = min(5.0, max(1.2, soil_base_rating * 0.65 + (cell["slope"] / 24.0) * 1.4))
+
+    conv_norm = max(0.0, min(1.0, (cell["convergence"] + 120.0) / 260.0))
+    r_drain = min(5.0, max(1.3, 1.6 + conv_norm * 2.2 + (cell["slope"] / 35.0)))
+
+    lsi = (
+        weights["slope"] * r_slope
+        + weights["rainfall"] * r_rain
+        + weights["lulc"] * r_lulc
+        + weights["geology"] * r_geo
+        + weights["soil"] * r_soil
+        + weights["drainage"] * r_drain
+    )
+    factors = {
+        "slope": round(r_slope, 2),
+        "rainfall": round(r_rain, 2),
+        "lulc": round(r_lulc, 2),
+        "geology": round(r_geo, 2),
+        "soil": round(r_soil, 2),
+        "drainage": round(r_drain, 2),
+    }
+    return factors, round(max(1.0, min(5.0, lsi)), 2)
+
+
+def compute_tipping_rain_mm(cell, min_elev, elev_span, weights):
+    """Find minimum 24h rainfall (0-250 mm, 5 mm step) where cell reaches Very High LSI (>= 4.05)."""
+    for mm in range(0, 255, 5):
+        est_soil = min(85.0, max(15.0, 20.0 + mm * 0.28))
+        _, lsi = _score_cell_factors(cell, min_elev, elev_span, mm, est_soil, weights)
+        if lsi >= 4.05:
+            return mm
+    return None
+
+
+def compute_susceptibility(
+    dem_grid,
+    dem_stats,
+    area_km2,
+    live_weather,
+    weather_mode,
+    weights,
+    thresholds,
+    inventory=None,
+    manual_rain=None,
+    preset_id=None,
+    centroid=None,
+):
+    """Compute per-cell LSI, Factor of Safety, tipping rain, overall risk score, and risk positions."""
+    rain = resolve_rainfall(weather_mode, manual_rain, live_weather)
+    requested_soil = (manual_rain or {}).get("soilType", "auto")
+    if requested_soil in SOIL_PRESETS:
+        soil_mode = "manual"
+        soil_type = requested_soil
+        soil_reason = "Manual override selected"
+    else:
+        soil_mode = "auto"
+        soil_type, soil_reason = detect_soil_type(preset_id=preset_id, centroid=centroid, dem_stats=dem_stats)
+    soil_label = SOIL_PRESETS[soil_type]["label"]
+
     if not dem_grid:
         return dem_grid, {
             "compositeScore": 0.5,
+            "meanLsi": 3.0,
+            "maxLsi": 3.0,
+            "soilType": soil_type,
+            "soilMode": soil_mode,
+            "soilLabel": soil_label,
+            "soilReason": soil_reason,
             "overallRisk": "MODERATE",
             "highRiskPct": 0.0,
             "areaByClass": {},
@@ -305,56 +444,32 @@ def compute_susceptibility(dem_grid, dem_stats, area_km2, live_weather, weather_
             "factorAvgPct": {},
             "hitRatePct": 82.4,
             "rocAuc": 0.84,
+            "peakRiskPosition": None,
+            "riskPositions": [],
         }
 
     min_elev = dem_stats.get("minElev", 0)
     max_elev = dem_stats.get("maxElev", 100)
     elev_span = max(50, max_elev - min_elev)
 
-    rain_base_rating = min(4.85, max(1.2, 1.15 + (rain["current24h"] / 26.0)))
-    soil_base_rating = min(4.9, max(1.3, 1.2 + (rain["soilMoisturePct"] / 14.0)))
-
     cell_count_by_class = {"Very Low": 0, "Low": 0, "Moderate": 0, "High": 0, "Very High": 0}
     factor_sums = {k: 0.0 for k in FACTOR_KEYS}
     active_cells = [c for c in dem_grid if c.get("inside", True)]
 
     for cell in dem_grid:
-        elev_norm = (cell["elev"] - min_elev) / elev_span
-
-        r_slope = min(5.0, max(1.0, 1.0 + (cell["slope"] / 9.2)))
-        r_rain = min(5.0, max(1.0, rain_base_rating * (0.86 + 0.28 * elev_norm)))
-
-        lulc_noise = math.sin(cell["lat"] * 55 + cell["lng"] * 40) * 0.5 + 0.5
-        r_lulc = min(5.0, max(1.2, 1.6 + (cell["slope"] / 22.0) + lulc_noise * 1.4))
-
-        geo_noise = math.cos(cell["lat"] * 42 - cell["lng"] * 38) * 0.5 + 0.5
-        r_geo = min(5.0, max(1.3, 1.8 + elev_norm * 1.6 + geo_noise * 1.2))
-
-        r_soil = min(5.0, max(1.2, soil_base_rating * 0.65 + (cell["slope"] / 24.0) * 1.4))
-
-        conv_norm = max(0.0, min(1.0, (cell["convergence"] + 120.0) / 260.0))
-        r_drain = min(5.0, max(1.3, 1.6 + conv_norm * 2.2 + (cell["slope"] / 35.0)))
-
-        lsi = (
-            weights["slope"] * r_slope
-            + weights["rainfall"] * r_rain
-            + weights["lulc"] * r_lulc
-            + weights["geology"] * r_geo
-            + weights["soil"] * r_soil
-            + weights["drainage"] * r_drain
+        factors, lsi = _score_cell_factors(
+            cell, min_elev, elev_span, rain["current24h"], rain["soilMoisturePct"], weights
         )
+        fs, fs_status = compute_factor_of_safety(cell["slope"], rain["current24h"], soil_type)
+        tip_mm = compute_tipping_rain_mm(cell, min_elev, elev_span, weights)
 
-        cell["factors"] = {
-            "slope": round(r_slope, 2),
-            "rainfall": round(r_rain, 2),
-            "lulc": round(r_lulc, 2),
-            "geology": round(r_geo, 2),
-            "soil": round(r_soil, 2),
-            "drainage": round(r_drain, 2),
-        }
-        cell["lsi"] = round(max(1.0, min(5.0, lsi)), 2)
+        cell["factors"] = factors
+        cell["lsi"] = lsi
         cell["riskClass"] = classify_lsi(cell["lsi"])
         cell["color"] = RISK_COLORS[cell["riskClass"]]
+        cell["factorOfSafety"] = fs
+        cell["fsStatus"] = fs_status
+        cell["tippingRainMm"] = tip_mm
 
         if cell.get("inside", True):
             cell_count_by_class[cell["riskClass"]] += 1
@@ -400,8 +515,35 @@ def compute_susceptibility(dem_grid, dem_stats, area_km2, live_weather, weather_
         hit_rate_pct = round((hits / len(inventory)) * 100.0, 1)
         roc_auc = round(min(0.95, max(0.72, 0.70 + (hit_rate_pct / 100.0) * 0.18)), 2)
 
+    ranked_cells = sorted(active_cells, key=lambda c: (c["lsi"], c["slope"]), reverse=True)
+    risk_positions = [
+        {
+            "rank": idx + 1,
+            "cellId": f"R{c['row'] + 1}·C{c['col'] + 1}",
+            "lat": round(c["lat"], 5),
+            "lng": round(c["lng"], 5),
+            "lsi": c["lsi"],
+            "riskClass": c["riskClass"],
+            "color": c["color"],
+            "slope": c["slope"],
+            "elev": c["elev"],
+            "factorOfSafety": c["factorOfSafety"],
+            "fsStatus": c["fsStatus"],
+            "tippingRainMm": c["tippingRainMm"],
+            "bounds": c["bounds"],
+        }
+        for idx, c in enumerate(ranked_cells)
+    ]
+    peak_risk_position = risk_positions[0] if risk_positions else None
+
     return dem_grid, {
         "compositeScore": composite_score,
+        "meanLsi": round(mean_lsi, 2),
+        "maxLsi": round(max_lsi, 2),
+        "soilType": soil_type,
+        "soilMode": soil_mode,
+        "soilLabel": soil_label,
+        "soilReason": soil_reason,
         "overallRisk": overall_risk,
         "highRiskPct": high_risk_pct,
         "areaByClass": area_by_class,
@@ -409,6 +551,8 @@ def compute_susceptibility(dem_grid, dem_stats, area_km2, live_weather, weather_
         "factorAvgPct": factor_avg_pct,
         "hitRatePct": hit_rate_pct,
         "rocAuc": roc_auc,
+        "peakRiskPosition": peak_risk_position,
+        "riskPositions": risk_positions,
     }
 
 

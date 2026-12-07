@@ -134,10 +134,54 @@ class GeoRiskBackendTestCase(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(ahp_res["config"]["weights"]["slope"], 0.40)
 
-        # Switch weather mode
+        # Switch weather mode (forced to manual when external network is disabled)
         status, _, wx_res = self._request("PUT", "/api/config/weather-mode", {"weatherMode": "live"})
         self.assertEqual(status, 200)
-        self.assertEqual(wx_res["config"]["weatherMode"], "live")
+        self.assertEqual(wx_res["config"]["weatherMode"], "manual")
+
+        # Auto-detect soil mode should resolve Kodagu to 'laterite' and Joshimath to 'sandy'
+        status, _, auto_rain = self._request(
+            "PUT",
+            "/api/config/rainfall",
+            {"current24h": 110.0, "soilType": "auto"},
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(auto_rain["computed"]["soilMode"], "auto")
+        self.assertEqual(auto_rain["computed"]["soilType"], "laterite")
+
+        status, _, joshimath = self._request("POST", "/api/study-areas/analyze", {"presetId": "joshimath"})
+        self.assertEqual(status, 200)
+        self.assertEqual(joshimath["computed"]["soilMode"], "auto")
+        self.assertEqual(joshimath["computed"]["soilType"], "sandy")
+
+        # Reactivate kodagu for subsequent assertions
+        self._request("POST", "/api/study-areas/kodagu/activate")
+
+        # Feed custom manual rainfall data & soil override and verify weighted average, Fs, tipping rain, and position
+        status, _, rain_res = self._request(
+            "PUT",
+            "/api/config/rainfall",
+            {"current24h": 135.0, "soilMoisturePct": 58.0, "soilType": "clay"},
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(rain_res["config"]["weatherMode"], "manual")
+        self.assertEqual(rain_res["config"]["manualRain"]["current24h"], 135.0)
+        self.assertEqual(rain_res["config"]["manualRain"]["soilType"], "clay")
+        self.assertEqual(rain_res["computed"]["soilMode"], "manual")
+        self.assertEqual(rain_res["computed"]["soilType"], "clay")
+        self.assertIn("meanLsi", rain_res["computed"])
+        peak = rain_res["computed"]["peakRiskPosition"]
+        self.assertIsNotNone(peak)
+        self.assertIn("cellId", peak)
+        self.assertIn("lat", peak)
+        self.assertIn("lng", peak)
+        self.assertIn("factorOfSafety", peak)
+        self.assertIn("fsStatus", peak)
+        self.assertIn("tippingRainMm", peak)
+        positions = rain_res["computed"]["riskPositions"]
+        self.assertGreater(len(positions), 0)
+        self.assertEqual(positions[0]["lsi"], peak["lsi"])
+        self.assertGreaterEqual(positions[0]["lsi"], positions[-1]["lsi"])
 
         # Point inspect
         status, _, pt = self._request("GET", "/api/point-inspect?lat=12.45&lng=75.70")

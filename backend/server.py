@@ -9,12 +9,14 @@ from pathlib import Path
 
 from .config import (
     DEFAULT_HOST,
+    DEFAULT_MANUAL_RAIN,
     DEFAULT_PORT,
     DEFAULT_THRESHOLDS,
     DEFAULT_WEIGHTS,
     FACTOR_KEYS,
     FRONTEND_DIR,
     MONSOON_DEMO_RAIN,
+    SOIL_PRESETS,
 )
 from .db import GeoRiskDatabase
 from .exporters import build_geojson_export, build_inventory_csv, build_json_report, slugify
@@ -29,15 +31,16 @@ from .gis_engine import (
     inspect_point,
     normalize_geojson_geometry,
     populate_dem_slopes,
+    resolve_rainfall,
     synthetic_elevations,
 )
 from .presets import PRESET_BY_ID, STUDY_AREA_PRESETS, create_circle_geojson
 
 
 class GeoRiskService:
-    """Application service coordinating GIS engine, external feeds, and SQLite repository."""
+    """Application service coordinating GIS engine, offline/external feeds, and SQLite repository."""
 
-    def __init__(self, db: GeoRiskDatabase, allow_external_network=True):
+    def __init__(self, db: GeoRiskDatabase, allow_external_network=False):
         self.db = db
         self.allow_external_network = allow_external_network
         self.db.ensure_seeded()
@@ -53,9 +56,36 @@ class GeoRiskService:
             cfg["weights"],
             cfg["thresholds"],
             inventory,
+            cfg.get("manualRain"),
+            preset_id=area.get("presetId"),
+            centroid=area.get("centroid"),
         )
         area["demGrid"] = updated_grid
         return area, inventory, computed
+
+    def _recompute_active_and_log(self, cfg):
+        area = self.db.get_study_area(cfg["activeStudyAreaId"])
+        if not area:
+            raise ValueError("No active study area found.")
+        area, inventory, computed = self._compute_for_area(area, cfg)
+        self.db.record_snapshot_and_alert(
+            area["id"],
+            area["name"],
+            cfg["weatherMode"],
+            area["liveWeather"],
+            computed,
+            cfg["weights"],
+            cfg.get("manualRain"),
+        )
+        return {
+            "config": cfg,
+            "cr": compute_ahp_consistency_ratio(cfg["weights"]),
+            "studyArea": area,
+            "inventory": inventory,
+            "computed": computed,
+            "snapshots": self.db.list_snapshots(12),
+            "alerts": self.db.list_alerts(12),
+        }
 
     def get_bootstrap_payload(self):
         cfg = self.db.get_config()
@@ -80,6 +110,7 @@ class GeoRiskService:
             "config": cfg,
             "cr": compute_ahp_consistency_ratio(cfg["weights"]),
             "demoRain": MONSOON_DEMO_RAIN,
+            "allowExternalNetwork": self.allow_external_network,
             "presets": presets_summary,
             "studyArea": area,
             "inventory": inventory,
@@ -144,11 +175,21 @@ class GeoRiskService:
 
         cells, dem_stats = populate_dem_slopes(cells, elevs, centroid, d_lat, d_lng)
         cfg = self.db.get_config()
-        rain_for_hotspots = MONSOON_DEMO_RAIN if cfg["weatherMode"] == "demo" else live_weather
+        rain_for_hotspots = resolve_rainfall(cfg["weatherMode"], cfg.get("manualRain"), live_weather)
 
         # Compute initial susceptibility so DEM hotspots can rank by LSI if not a preset
         cells, computed = compute_susceptibility(
-            cells, dem_stats, area_km2, live_weather, cfg["weatherMode"], cfg["weights"], cfg["thresholds"]
+            cells,
+            dem_stats,
+            area_km2,
+            live_weather,
+            cfg["weatherMode"],
+            cfg["weights"],
+            cfg["thresholds"],
+            None,
+            cfg.get("manualRain"),
+            preset_id=preset_id,
+            centroid=centroid,
         )
 
         hotspots = preset_hotspots
@@ -179,7 +220,7 @@ class GeoRiskService:
 
         saved, inventory, computed = self._compute_for_area(saved, cfg)
         self.db.record_snapshot_and_alert(
-            saved["id"], saved["name"], cfg["weatherMode"], saved["liveWeather"], computed, cfg["weights"]
+            saved["id"], saved["name"], cfg["weatherMode"], saved["liveWeather"], computed, cfg["weights"], cfg.get("manualRain")
         )
         return {
             "config": cfg,
@@ -231,43 +272,52 @@ class GeoRiskService:
         }
 
         cfg = self.db.update_config(weights=cleaned_weights, thresholds=cleaned_thresh)
-        area = self.db.get_study_area(cfg["activeStudyAreaId"])
-        if not area:
-            raise ValueError("No active study area found.")
-        area, inventory, computed = self._compute_for_area(area, cfg)
-        self.db.record_snapshot_and_alert(
-            area["id"], area["name"], cfg["weatherMode"], area["liveWeather"], computed, cfg["weights"]
-        )
-        return {
-            "config": cfg,
-            "cr": compute_ahp_consistency_ratio(cfg["weights"]),
-            "studyArea": area,
-            "inventory": inventory,
-            "computed": computed,
-            "snapshots": self.db.list_snapshots(12),
-            "alerts": self.db.list_alerts(12),
+        return self._recompute_active_and_log(cfg)
+
+    def update_manual_rainfall(self, payload):
+        """Persist user-fed rainfall & soil type, switch to manual mode, and recompute weighted risk & positions."""
+        if payload.get("current24h") in (None, ""):
+            raise ValueError("Missing required field: current24h (24h rainfall in mm).")
+        current_24h = round(max(0.0, min(1000.0, float(payload["current24h"]))), 1)
+
+        if payload.get("soilMoisturePct") not in (None, ""):
+            soil_pct = round(max(0.0, min(100.0, float(payload["soilMoisturePct"]))), 1)
+        else:
+            soil_pct = round(min(85.0, max(15.0, 20.0 + current_24h * 0.28)), 1)
+
+        curr_cfg = self.db.get_config()
+        curr_soil_type = (curr_cfg.get("manualRain") or {}).get("soilType", "auto")
+        soil_type = payload.get("soilType") or curr_soil_type
+        if soil_type != "auto" and soil_type not in SOIL_PRESETS:
+            raise ValueError(f"Unsupported soilType '{soil_type}'. Must be 'auto' or one of {list(SOIL_PRESETS)}.")
+
+        temp_c = round(float(payload.get("tempC") if payload.get("tempC") not in (None, "") else 22.0), 1)
+        raw_daily = payload.get("dailyValues")
+        if isinstance(raw_daily, list) and len(raw_daily) == 7:
+            daily_vals = [round(max(0.0, float(v)), 1) for v in raw_daily]
+        else:
+            profile = [0.50, 0.72, 0.90, 1.00, 1.08, 0.82, 0.60]
+            daily_vals = [round(current_24h * factor, 1) for factor in profile]
+
+        manual_rain = {
+            "current24h": current_24h,
+            "soilMoisturePct": soil_pct,
+            "soilType": soil_type,
+            "tempC": temp_c,
+            "dailyLabels": list(DEFAULT_MANUAL_RAIN["dailyLabels"]),
+            "dailyValues": daily_vals,
+            "source": "User Input",
         }
+        cfg = self.db.update_config(weather_mode="manual", manual_rain=manual_rain)
+        return self._recompute_active_and_log(cfg)
 
     def set_weather_mode(self, mode):
-        if mode not in ("demo", "live"):
-            raise ValueError("weatherMode must be 'demo' or 'live'.")
+        if mode not in ("manual", "demo", "live"):
+            raise ValueError("weatherMode must be 'manual', 'demo', or 'live'.")
+        if mode == "live" and not self.allow_external_network:
+            mode = "manual"
         cfg = self.db.update_config(weather_mode=mode)
-        area = self.db.get_study_area(cfg["activeStudyAreaId"])
-        if not area:
-            raise ValueError("No active study area found.")
-        area, inventory, computed = self._compute_for_area(area, cfg)
-        self.db.record_snapshot_and_alert(
-            area["id"], area["name"], cfg["weatherMode"], area["liveWeather"], computed, cfg["weights"]
-        )
-        return {
-            "config": cfg,
-            "cr": compute_ahp_consistency_ratio(cfg["weights"]),
-            "studyArea": area,
-            "inventory": inventory,
-            "computed": computed,
-            "snapshots": self.db.list_snapshots(12),
-            "alerts": self.db.list_alerts(12),
-        }
+        return self._recompute_active_and_log(cfg)
 
 
 def make_handler(service: GeoRiskService, frontend_dir: Path = FRONTEND_DIR):
@@ -497,6 +547,11 @@ def make_handler(service: GeoRiskService, frontend_dir: Path = FRONTEND_DIR):
                     self._send_json(200, res)
                     return
 
+                if path == "/api/config/rainfall":
+                    res = service.update_manual_rainfall(body)
+                    self._send_json(200, res)
+                    return
+
                 if path == "/api/config/weather-mode":
                     res = service.set_weather_mode(body.get("weatherMode"))
                     self._send_json(200, res)
@@ -551,11 +606,12 @@ def make_handler(service: GeoRiskService, frontend_dir: Path = FRONTEND_DIR):
     return GeoRiskHandler
 
 
-def run_server(host=DEFAULT_HOST, port=DEFAULT_PORT):
+def run_server(host=DEFAULT_HOST, port=DEFAULT_PORT, allow_external_network=False):
     db = GeoRiskDatabase()
-    service = GeoRiskService(db=db, allow_external_network=True)
+    service = GeoRiskService(db=db, allow_external_network=allow_external_network)
     server = ThreadingHTTPServer((host, port), make_handler(service))
-    print(f"GeoRisk Full-Stack Server listening at http://{host}:{port}")
+    mode_tag = "Online Feeds" if allow_external_network else "Offline / User-Fed Rainfall"
+    print(f"GeoRisk Full-Stack Server ({mode_tag}) listening at http://{host}:{port}")
     try:
         server.serve_forever()
     except KeyboardInterrupt:

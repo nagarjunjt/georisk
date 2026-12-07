@@ -8,7 +8,7 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-from .config import DB_PATH, DEFAULT_THRESHOLDS, DEFAULT_WEIGHTS
+from .config import DB_PATH, DEFAULT_MANUAL_RAIN, DEFAULT_THRESHOLDS, DEFAULT_WEIGHTS
 from .gis_engine import (
     build_grid_cells,
     compute_ahp_consistency_ratio,
@@ -16,6 +16,7 @@ from .gis_engine import (
     compute_polygon_area_km2,
     compute_susceptibility,
     populate_dem_slopes,
+    resolve_rainfall,
     synthetic_elevations,
 )
 from .presets import PRESET_BY_ID
@@ -55,9 +56,10 @@ class GeoRiskDatabase:
                 CREATE TABLE IF NOT EXISTS app_config (
                     id INTEGER PRIMARY KEY CHECK (id = 1),
                     active_study_area_id TEXT,
-                    weather_mode TEXT NOT NULL DEFAULT 'demo',
+                    weather_mode TEXT NOT NULL DEFAULT 'manual',
                     weights_json TEXT NOT NULL,
                     thresholds_json TEXT NOT NULL,
+                    manual_rain_json TEXT,
                     updated_at TEXT NOT NULL
                 );
 
@@ -123,14 +125,27 @@ class GeoRiskDatabase:
                 """
             )
 
-            cfg = conn.execute("SELECT id FROM app_config WHERE id = 1").fetchone()
+            cols = [r["name"] for r in conn.execute("PRAGMA table_info(app_config)").fetchall()]
+            if "manual_rain_json" not in cols:
+                conn.execute("ALTER TABLE app_config ADD COLUMN manual_rain_json TEXT")
+                conn.execute(
+                    "UPDATE app_config SET manual_rain_json = ?, weather_mode = 'manual' WHERE id = 1",
+                    (json.dumps(DEFAULT_MANUAL_RAIN),),
+                )
+
+            cfg = conn.execute("SELECT id, manual_rain_json FROM app_config WHERE id = 1").fetchone()
             if not cfg:
                 conn.execute(
                     """
-                    INSERT INTO app_config (id, active_study_area_id, weather_mode, weights_json, thresholds_json, updated_at)
-                    VALUES (1, NULL, 'demo', ?, ?, ?)
+                    INSERT INTO app_config (id, active_study_area_id, weather_mode, weights_json, thresholds_json, manual_rain_json, updated_at)
+                    VALUES (1, NULL, 'manual', ?, ?, ?, ?)
                     """,
-                    (json.dumps(DEFAULT_WEIGHTS), json.dumps(DEFAULT_THRESHOLDS), _utc_now()),
+                    (json.dumps(DEFAULT_WEIGHTS), json.dumps(DEFAULT_THRESHOLDS), json.dumps(DEFAULT_MANUAL_RAIN), _utc_now()),
+                )
+            elif not cfg["manual_rain_json"]:
+                conn.execute(
+                    "UPDATE app_config SET manual_rain_json = ? WHERE id = 1",
+                    (json.dumps(DEFAULT_MANUAL_RAIN),),
                 )
 
     def ensure_seeded(self):
@@ -157,7 +172,17 @@ class GeoRiskDatabase:
             }
             cfg = self.get_config()
             cells, computed = compute_susceptibility(
-                cells, dem_stats, area_km2, live_weather, cfg["weatherMode"], cfg["weights"], cfg["thresholds"], kodagu["hotspots"]
+                cells,
+                dem_stats,
+                area_km2,
+                live_weather,
+                cfg["weatherMode"],
+                cfg["weights"],
+                cfg["thresholds"],
+                kodagu["hotspots"],
+                cfg.get("manualRain"),
+                preset_id="kodagu",
+                centroid=centroid,
             )
             self.save_study_area(
                 area_id="kodagu",
@@ -183,29 +208,32 @@ class GeoRiskDatabase:
     def get_config(self):
         with self._lock, self._connect() as conn:
             row = conn.execute("SELECT * FROM app_config WHERE id = 1").fetchone()
+            manual_raw = row["manual_rain_json"] if "manual_rain_json" in row.keys() else None
             return {
                 "activeStudyAreaId": row["active_study_area_id"],
                 "weatherMode": row["weather_mode"],
                 "weights": json.loads(row["weights_json"]),
                 "thresholds": json.loads(row["thresholds_json"]),
+                "manualRain": json.loads(manual_raw) if manual_raw else dict(DEFAULT_MANUAL_RAIN),
                 "updatedAt": row["updated_at"],
             }
 
-    def update_config(self, weather_mode=None, weights=None, thresholds=None, active_study_area_id=None):
+    def update_config(self, weather_mode=None, weights=None, thresholds=None, active_study_area_id=None, manual_rain=None):
         with self._lock, self._connect() as conn:
             curr = self.get_config()
-            new_mode = weather_mode if weather_mode in ("demo", "live") else curr["weatherMode"]
+            new_mode = weather_mode if weather_mode in ("manual", "demo", "live") else curr["weatherMode"]
             new_weights = weights if weights is not None else curr["weights"]
             new_thresh = thresholds if thresholds is not None else curr["thresholds"]
             new_active = active_study_area_id if active_study_area_id is not None else curr["activeStudyAreaId"]
+            new_manual = manual_rain if manual_rain is not None else curr["manualRain"]
 
             conn.execute(
                 """
                 UPDATE app_config
-                SET active_study_area_id = ?, weather_mode = ?, weights_json = ?, thresholds_json = ?, updated_at = ?
+                SET active_study_area_id = ?, weather_mode = ?, weights_json = ?, thresholds_json = ?, manual_rain_json = ?, updated_at = ?
                 WHERE id = 1
                 """,
-                (new_active, new_mode, json.dumps(new_weights), json.dumps(new_thresh), _utc_now()),
+                (new_active, new_mode, json.dumps(new_weights), json.dumps(new_thresh), json.dumps(new_manual), _utc_now()),
             )
         return self.get_config()
 
@@ -350,10 +378,8 @@ class GeoRiskDatabase:
 
         return self.get_study_area(area_id)
 
-    def _record_snapshot_and_alert_conn(self, conn, area_id, area_name, weather_mode, live_weather, computed, weights):
-        from .config import MONSOON_DEMO_RAIN
-
-        rain_24h = MONSOON_DEMO_RAIN["current24h"] if weather_mode == "demo" else live_weather["current24h"]
+    def _record_snapshot_and_alert_conn(self, conn, area_id, area_name, weather_mode, live_weather, computed, weights, manual_rain=None):
+        rain_24h = resolve_rainfall(weather_mode, manual_rain, live_weather)["current24h"]
         cr = compute_ahp_consistency_ratio(weights)
         now = _utc_now()
         conn.execute(
@@ -389,9 +415,9 @@ class GeoRiskDatabase:
                 "DELETE FROM alert_logs WHERE id NOT IN (SELECT id FROM alert_logs ORDER BY id DESC LIMIT 50)"
             )
 
-    def record_snapshot_and_alert(self, area_id, area_name, weather_mode, live_weather, computed, weights):
+    def record_snapshot_and_alert(self, area_id, area_name, weather_mode, live_weather, computed, weights, manual_rain=None):
         with self._lock, self._connect() as conn:
-            self._record_snapshot_and_alert_conn(conn, area_id, area_name, weather_mode, live_weather, computed, weights)
+            self._record_snapshot_and_alert_conn(conn, area_id, area_name, weather_mode, live_weather, computed, weights, manual_rain)
 
     def delete_study_area(self, area_id):
         with self._lock, self._connect() as conn:

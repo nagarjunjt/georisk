@@ -4,6 +4,7 @@ import { api } from './api.js';
 import {
   configureMapCallbacks,
   flyToInventoryMarker,
+  flyToRiskCell,
   initMaps,
   invalidateAllMaps,
   setBasemap,
@@ -12,7 +13,7 @@ import {
   updateZoneOpacity,
   finishDrawPolygon,
 } from './map.js';
-import { DEFAULT_WEIGHTS, applyServerPayload, escapeHtml, state } from './state.js';
+import { DEFAULT_WEIGHTS, applyServerPayload, escapeHtml, previewLocalScenario, state } from './state.js';
 import {
   closeAddObservationModal,
   closeFeedModal,
@@ -241,20 +242,92 @@ async function reRunFullAnalysis() {
   lbl.textContent = 'Run Analysis';
 }
 
-async function setWeatherMode(mode) {
+async function saveRainfallPayload(rainVal, soilVal, soilType, toastPrefix = 'Calculated weighted risk') {
   try {
-    const res = await api.setWeatherMode(mode);
+    const payload = { current24h: rainVal, soilType };
+    if (Number.isFinite(soilVal)) payload.soilMoisturePct = soilVal;
+    const res = await api.saveManualRainfall(payload);
     applyServerPayload(res);
     updateAllUI(false);
-    showToast(
-      mode === 'demo'
-        ? 'Switched to Monsoon Peak Demo (86 mm / 24h) & saved'
-        : `Switched to Live Open-Meteo (${res.studyArea.liveWeather.current24h} mm / 24h) & saved`,
-      'info'
-    );
+    const peak = res.computed?.peakRiskPosition;
+    const posMsg = peak
+      ? ` · Peak: ${peak.cellId} (${peak.lat.toFixed(3)}°, ${peak.lng.toFixed(3)}°, Fs=${peak.factorOfSafety})`
+      : '';
+    showToast(`${toastPrefix} (${res.computed.overallRisk}, Score ${res.computed.compositeScore.toFixed(2)})${posMsg}`, 'success');
   } catch (err) {
-    showToast(`Could not switch weather mode: ${err.message}`, 'info');
+    showToast(`Rainfall calculation failed: ${err.message}`, 'info');
   }
+}
+
+function onRainSliderInput(val) {
+  const rainMm = Number(val);
+  const estSoil = Number(Math.min(85, Math.max(15, 20 + rainMm * 0.28)).toFixed(1));
+  const soilType = document.getElementById('manualSoilSelect')?.value || state.manualRain.soilType || 'auto';
+  const rainInp = document.getElementById('manualRainInput');
+  const soilInp = document.getElementById('manualSoilInput');
+  const lbl = document.getElementById('manualRainSliderLbl');
+  if (rainInp) rainInp.value = rainMm;
+  if (soilInp) soilInp.value = estSoil;
+  if (lbl) lbl.textContent = `${rainMm} mm`;
+
+  previewLocalScenario(rainMm, estSoil, soilType);
+  updateAllUI(false);
+}
+
+async function onRainSliderCommit() {
+  const rainVal = parseFloat(document.getElementById('manualRainSlider')?.value || '86');
+  const soilVal = parseFloat(document.getElementById('manualSoilInput')?.value || '44.5');
+  const soilType = document.getElementById('manualSoilSelect')?.value || 'auto';
+  await saveRainfallPayload(rainVal, soilVal, soilType, `Saved ${rainVal} mm rainfall`);
+}
+
+async function onSoilTypeChange(soilType) {
+  const rainVal = parseFloat(document.getElementById('manualRainInput')?.value || state.manualRain.current24h);
+  const soilVal = parseFloat(document.getElementById('manualSoilInput')?.value || state.manualRain.soilMoisturePct);
+  await saveRainfallPayload(rainVal, soilVal, soilType, soilType === 'auto' ? 'Auto-detected soil' : `Soil override (${soilType})`);
+}
+
+async function submitManualRainfallForm(event) {
+  event.preventDefault();
+  const rainVal = parseFloat(document.getElementById('manualRainInput').value);
+  const soilRaw = document.getElementById('manualSoilInput').value;
+  const soilVal = soilRaw === '' ? null : parseFloat(soilRaw);
+  const soilType = document.getElementById('manualSoilSelect')?.value || 'auto';
+
+  if (!Number.isFinite(rainVal) || rainVal < 0) {
+    showToast('Enter a valid non-negative 24h rainfall (mm).', 'info');
+    return;
+  }
+
+  await saveRainfallPayload(rainVal, soilVal, soilType);
+}
+
+async function quickFeedRainfall(rainMm, soilPct = null) {
+  const rainInp = document.getElementById('manualRainInput');
+  const soilInp = document.getElementById('manualSoilInput');
+  const slider = document.getElementById('manualRainSlider');
+  const soilType = document.getElementById('manualSoilSelect')?.value || 'auto';
+  if (rainInp) rainInp.value = rainMm;
+  if (slider) slider.value = Math.min(250, rainMm);
+  if (soilInp) soilInp.value = soilPct !== null ? soilPct : '';
+  await saveRainfallPayload(rainMm, soilPct, soilType, `Fed ${rainMm} mm rainfall`);
+}
+
+function focusManualRainfallBox() {
+  switchView('dashboard');
+  setTimeout(() => {
+    const el = document.getElementById('manualRainInput');
+    if (el) {
+      el.focus();
+      el.select();
+    }
+  }, 150);
+}
+
+function locateRiskCell(cellId) {
+  state.selectedCellId = cellId;
+  updateAllUI(false);
+  flyToRiskCell(cellId);
 }
 
 function onAhpSliderChange(key, value) {
@@ -437,7 +510,13 @@ Object.assign(window, {
   activateSavedArea,
   deleteSavedArea,
   reRunFullAnalysis,
-  setWeatherMode,
+  onRainSliderInput,
+  onRainSliderCommit,
+  onSoilTypeChange,
+  submitManualRainfallForm,
+  quickFeedRainfall,
+  focusManualRainfallBox,
+  locateRiskCell,
   setBasemap,
   toggleMapOverlay,
   updateZoneOpacity,
@@ -493,25 +572,11 @@ window.addEventListener('load', async () => {
     setupDragAndDrop();
     switchView('dashboard');
 
-    setLoadingState(true, 'Bootstrapping GeoRisk SQLite & GIS workspace...');
+    setLoadingState(true, 'Bootstrapping GeoRisk offline workspace...');
     const boot = await api.bootstrap();
     applyServerPayload(boot);
     renderPresetChips();
     updateAllUI(true);
-
-    // Trigger live Copernicus DEM + Weather refresh for active area if seeded offline
-    if (boot.studyArea && !boot.studyArea.demLive) {
-      await runBackendAnalysis(
-        {
-          id: boot.studyArea.id,
-          presetId: boot.studyArea.presetId || undefined,
-          name: boot.studyArea.name,
-          source: boot.studyArea.source,
-          geojson: boot.studyArea.geojson,
-        },
-        `Synced ${boot.studyArea.name}`
-      );
-    }
   } catch (err) {
     console.error('GeoRisk bootstrap error:', err);
     document.getElementById('statusBackendBadge').textContent = 'Error';

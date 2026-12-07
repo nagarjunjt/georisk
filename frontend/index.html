@@ -113,9 +113,8 @@
     <div class="p-3.5 mt-auto">
       <div class="rounded-2xl bg-[#132622] border border-emerald-500/20 p-3.5 space-y-2">
         <div class="flex items-center justify-between">
-          <span class="text-[10px] font-bold uppercase tracking-[0.14em] text-emerald-300">Live Stack Feeds</span>
+          <span class="text-[10px] font-bold uppercase tracking-[0.14em] text-emerald-300">Offline Stack Mode</span>
           <span id="sidebarSyncDot" class="flex h-2.5 w-2.5 relative">
-            <span class="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
             <span class="relative inline-flex rounded-full h-2.5 w-2.5 bg-emerald-400"></span>
           </span>
         </div>
@@ -125,16 +124,16 @@
             <span id="statusBackendBadge" class="font-semibold text-emerald-300">Connecting...</span>
           </div>
           <div class="flex items-center justify-between">
-            <span class="text-emerald-200/60">Copernicus DEM</span>
-            <span id="statusDemBadge" class="font-semibold text-emerald-300">Loading...</span>
+            <span class="text-emerald-200/60">Terrain Grid</span>
+            <span id="statusDemBadge" class="font-semibold text-emerald-300">Offline DEM</span>
           </div>
           <div class="flex items-center justify-between">
-            <span class="text-emerald-200/60">Open-Meteo</span>
-            <span id="statusWeatherBadge" class="font-semibold text-emerald-300">Loading...</span>
+            <span class="text-emerald-200/60">Rainfall Feed</span>
+            <span id="statusWeatherBadge" class="font-semibold text-emerald-300">User Input</span>
           </div>
           <div class="flex items-center justify-between">
-            <span class="text-emerald-200/60">Geocoder</span>
-            <span id="statusGeoBadge" class="font-semibold text-emerald-300">Nominatim</span>
+            <span class="text-emerald-200/60">Study Areas</span>
+            <span id="statusGeoBadge" class="font-semibold text-emerald-300">Offline Presets</span>
           </div>
         </div>
       </div>
@@ -207,16 +206,11 @@
           </div>
 
           <div class="flex flex-wrap items-center gap-2">
-            <div class="inline-flex items-center bg-white rounded-xl p-1 border border-slate-200 shadow-xs" role="group" aria-label="Weather Mode">
-              <button id="btnModeLive" onclick="setWeatherMode('live')" class="px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all flex items-center gap-1.5">
-                <span class="w-1.5 h-1.5 rounded-full bg-emerald-500"></span>
-                Live Weather
-              </button>
-              <button id="btnModeDemo" onclick="setWeatherMode('demo')" class="px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all flex items-center gap-1.5">
-                <span class="w-1.5 h-1.5 rounded-full bg-orange-500"></span>
-                Monsoon Peak Demo (86 mm)
-              </button>
-            </div>
+            <button onclick="focusManualRainfallBox()" class="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-white border border-slate-200 hover:border-emerald-400 text-[11px] font-bold text-slate-700 shadow-xs transition">
+              <span class="w-2 h-2 rounded-full bg-teal-500"></span>
+              <span>Offline · User Rainfall: <strong id="headerManualRainBadge" class="text-teal-700">86 mm / 24h</strong></span>
+              <span class="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 text-[10px]">Feed</span>
+            </button>
 
             <div id="headerWarningPill" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold border shadow-xs">
               <span class="w-2 h-2 rounded-full bg-emerald-500"></span>
@@ -393,10 +387,59 @@
           </div>
 
           <div class="xl:col-span-4 space-y-6">
+            <!-- Feed Rainfall Data Form -->
+            <div class="bg-white rounded-2xl border border-emerald-200/80 p-5 shadow-xs">
+              <div class="flex items-center justify-between mb-3">
+                <div>
+                  <h2 class="text-base font-bold text-slate-900">Feed Rainfall &amp; Soil Data</h2>
+                  <p class="text-xs text-slate-500">Stress-test rainfall slider &amp; calculate weighted risk + Fs</p>
+                </div>
+                <span class="px-2 py-0.5 rounded-md bg-teal-50 text-teal-700 text-[10px] font-bold uppercase">Offline Mode</span>
+              </div>
+              <form onsubmit="submitManualRainfallForm(event)" class="space-y-3 text-xs">
+                <div>
+                  <div class="flex items-center justify-between mb-1">
+                    <label for="manualRainSlider" class="font-semibold text-slate-600">Tipping-Point Rainfall Slider</label>
+                    <span id="manualRainSliderLbl" class="font-mono font-bold text-emerald-700">86 mm</span>
+                  </div>
+                  <input id="manualRainSlider" type="range" min="0" max="250" step="1" value="86" oninput="onRainSliderInput(this.value)" onchange="onRainSliderCommit()" class="w-full h-1.5 bg-slate-200 rounded-lg cursor-pointer" />
+                </div>
+                <div class="grid grid-cols-2 gap-2.5">
+                  <div>
+                    <label for="manualRainInput" class="block font-semibold text-slate-600 mb-1">24h Rainfall (mm) *</label>
+                    <input id="manualRainInput" type="number" step="0.1" min="0" max="1000" required value="86" class="w-full px-3 py-2 rounded-xl border border-slate-200 focus:border-emerald-500 focus:outline-none font-bold text-slate-800" />
+                  </div>
+                  <div>
+                    <label for="manualSoilInput" class="block font-semibold text-slate-600 mb-1">Soil Moisture (%)</label>
+                    <input id="manualSoilInput" type="number" step="0.5" min="0" max="100" placeholder="Auto" value="44.5" class="w-full px-3 py-2 rounded-xl border border-slate-200 focus:border-emerald-500 focus:outline-none font-semibold text-slate-800" />
+                  </div>
+                </div>
+                <div>
+                  <label for="manualSoilSelect" class="block font-semibold text-slate-600 mb-1">Geotechnical Soil Type</label>
+                  <select id="manualSoilSelect" onchange="onSoilTypeChange(this.value)" class="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white focus:border-emerald-500 focus:outline-none font-semibold text-slate-700">
+                    <option value="auto">Auto-Detect (By Region &amp; DEM Terrain)</option>
+                    <option value="laterite">Override: Laterite (φ=31°, c=14 kPa)</option>
+                    <option value="clay">Override: Clayey (φ=24°, c=18 kPa)</option>
+                    <option value="sandy">Override: Sandy Loam (φ=34°, c=8 kPa)</option>
+                  </select>
+                  <div id="detectedSoilInfo" class="mt-1 text-[11px] font-medium text-teal-700">Auto-detected: Laterite</div>
+                </div>
+                <div class="flex flex-wrap gap-1.5">
+                  <button type="button" onclick="quickFeedRainfall(20, 26)" class="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-emerald-50 text-slate-700 hover:text-emerald-800 font-semibold transition">20 mm (Light)</button>
+                  <button type="button" onclick="quickFeedRainfall(55, 36)" class="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-amber-50 text-slate-700 hover:text-amber-800 font-semibold transition">55 mm (Mod)</button>
+                  <button type="button" onclick="quickFeedRainfall(86, 44.5)" class="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-orange-50 text-slate-700 hover:text-orange-800 font-semibold transition">86 mm (Heavy)</button>
+                  <button type="button" onclick="quickFeedRainfall(130, 58)" class="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-red-50 text-slate-700 hover:text-red-700 font-semibold transition">130 mm (Peak)</button>
+                </div>
+                <button type="submit" class="w-full py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold transition shadow-xs">
+                  Save &amp; Calculate Weighted Risk
+                </button>
+              </form>
+            </div>
+
             <div class="bg-white rounded-2xl border border-slate-200/80 p-5 shadow-xs">
-              <div class="mb-4">
+              <div class="mb-3">
                 <h2 class="text-base font-bold text-slate-900">Risk Assessment</h2>
-                <p class="text-xs text-slate-500">Composite susceptibility index (0.00 – 1.00)</p>
+                <p id="weightedAvgLsiText" class="text-xs font-semibold text-teal-700">Weighted Avg LSI: 3.10 / 5.00</p>
               </div>
               <div class="flex items-center gap-5">
                 <div class="relative w-32 h-32 shrink-0 flex items-center justify-center">
@@ -414,17 +457,29 @@
                     High Susceptibility
                   </span>
                   <p id="gaugeDescription" class="text-xs text-slate-500 leading-relaxed">
-                    Computed from real DEM slope gradients, rainfall saturation, soil moisture, and AHP factor weights.
+                    Computed from DEM slope gradients, user-fed rainfall, soil moisture, and AHP factor weights.
                   </p>
                 </div>
               </div>
+            </div>
+
+            <!-- Risk Area Position Card -->
+            <div class="bg-white rounded-2xl border border-slate-200/80 p-5 shadow-xs space-y-3">
+              <div>
+                <h2 class="text-base font-bold text-slate-900">Risk Area Position</h2>
+                <p class="text-xs text-slate-500">Highest susceptibility grid coordinates (click to locate)</p>
+              </div>
+              <div id="peakRiskPositionSummary" class="p-3.5 rounded-xl bg-rose-50/60 border border-rose-200/80 text-xs text-slate-700">
+                Calculating peak risk position...
+              </div>
+              <div id="topRiskPositionsList" class="space-y-1.5"></div>
             </div>
 
             <div class="bg-white rounded-2xl border border-slate-200/80 p-5 shadow-xs">
               <div class="flex items-center justify-between mb-4">
                 <div>
                   <h2 class="text-base font-bold text-slate-900">Risk Parameters</h2>
-                  <p class="text-xs text-slate-500">6 conditioning factors driving susceptibility</p>
+                  <p class="text-xs text-slate-500">6 conditioning factors driving weighted average</p>
                 </div>
                 <button onclick="switchView('ahp-analysis')" class="text-[11px] font-bold text-teal-600 hover:text-teal-700 hover:underline">
                   Tune AHP →

@@ -24,6 +24,8 @@ export const api = {
     request(`/api/study-areas/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   saveAhpConfig: (payload) =>
     request('/api/config/ahp', { method: 'PUT', body: JSON.stringify(payload) }),
+  saveManualRainfall: (payload) =>
+    request('/api/config/rainfall', { method: 'PUT', body: JSON.stringify(payload) }),
   setWeatherMode: (weatherMode) =>
     request('/api/config/weather-mode', { method: 'PUT', body: JSON.stringify({ weatherMode }) }),
   createInventory: (payload) =>

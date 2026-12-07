@@ -141,31 +141,53 @@ export function renderMapLayers() {
     }).addTo(g.boundary);
 
     // 2. 5x5 Susceptibility Grid Cells
+    const peakCellId = state.computed?.peakRiskPosition?.cellId || null;
     (state.studyArea.demGrid || [])
       .filter((c) => c.inside)
       .forEach((cell) => {
+        const cellId = `R${cell.row + 1}·C${cell.col + 1}`;
+        const isPeak = cellId === peakCellId;
         const rect = L.rectangle(cell.bounds, {
-          color: cell.color,
-          weight: 1.2,
+          color: isPeak ? '#0f172a' : cell.color,
+          weight: isPeak ? 3 : 1.2,
+          dashArray: isPeak ? '5 3' : null,
           fillColor: cell.color,
           fillOpacity: state.layers.zoneOpacity,
         });
+        rect._cellId = cellId;
         rect.bindPopup(`
           <div style="min-width:210px">
             <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:4px;">
-              <span style="font-size:10px;font-weight:700;color:#64748b;text-transform:uppercase;">Grid Cell R${cell.row + 1}·C${cell.col + 1}</span>
+              <span style="font-size:10px;font-weight:700;color:#64748b;text-transform:uppercase;">${isPeak ? 'PEAK RISK · ' : ''}Grid Cell ${cellId}</span>
               <span style="font-size:10px;font-weight:800;color:#fff;background:${cell.color};padding:2px 8px;border-radius:999px;">${escapeHtml(cell.riskClass)}</span>
             </div>
-            <div style="font-size:13px;font-weight:800;color:#0f172a;margin-bottom:6px;">LSI Score: ${cell.lsi} / 5.00</div>
+            <div style="font-size:13px;font-weight:800;color:#0f172a;margin-bottom:6px;">Weighted LSI: ${cell.lsi} / 5.00</div>
             <div style="font-size:11px;color:#475569;line-height:1.65;">
               <div><strong>DEM Elevation:</strong> ${cell.elev} m ASL</div>
               <div><strong>Terrain Slope:</strong> ${cell.slope}°</div>
-              <div><strong>Center:</strong> ${cell.lat.toFixed(4)}°N, ${cell.lng.toFixed(4)}°E</div>
+              <div><strong>Soil (${state.computed?.soilMode === 'manual' ? 'Manual' : 'Auto'}):</strong> ${escapeHtml(state.computed?.soilLabel || 'Laterite')}</div>
+              <div><strong>Factor of Safety:</strong> ${cell.factorOfSafety ?? '--'} (${escapeHtml(cell.fsStatus || 'N/A')})</div>
+              <div><strong>Tipping Rain:</strong> ${cell.tippingRainMm !== null && cell.tippingRainMm !== undefined ? `${cell.tippingRainMm} mm` : '>250 mm'}</div>
+              <div><strong>Position:</strong> ${cell.lat.toFixed(4)}°N, ${cell.lng.toFixed(4)}°E</div>
             </div>
           </div>
         `);
         rect.addTo(g.zones);
       });
+
+    // Highlight Peak Risk Area Position Marker
+    const peak = state.computed?.peakRiskPosition;
+    if (peak) {
+      L.circleMarker([peak.lat, peak.lng], {
+        radius: 9,
+        color: '#ffffff',
+        weight: 2.5,
+        fillColor: '#dc2626',
+        fillOpacity: 0.95,
+      })
+        .bindTooltip(`Peak Risk Zone: ${peak.cellId} (LSI ${peak.lsi})`, { permanent: false, direction: 'top' })
+        .addTo(g.zones);
+    }
 
     // 3. DEM Sample Nodes
     (state.studyArea.demGrid || []).forEach((cell) => {
@@ -313,4 +335,16 @@ export function flyToInventoryMarker(id) {
       if (layer._inventoryId === id) layer.openPopup();
     });
   }, 220);
+}
+
+export function flyToRiskCell(cellId) {
+  const pos = (state.computed?.riskPositions || []).find((p) => p.cellId === cellId);
+  if (!pos) return;
+  const targetKey = state.activeView === 'risk-map' ? 'explorer' : 'dash';
+  const targetMap = targetKey === 'explorer' ? explorerMap : dashMap;
+  if (!targetMap) return;
+  targetMap.flyTo([pos.lat, pos.lng], 11, { duration: 0.7 });
+  mapGroups[targetKey].zones.eachLayer((layer) => {
+    if (layer._cellId === cellId) layer.openPopup();
+  });
 }

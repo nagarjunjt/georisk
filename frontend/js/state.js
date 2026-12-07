@@ -57,13 +57,30 @@ export const FACTOR_META = [
   { key: 'drainage', label: 'Drainage Convergence', short: 'Drainage' },
 ];
 
+export const SOIL_PRESETS = {
+  laterite: { label: 'Laterite (φ=31°, c=14 kPa)', phi: 31.0, cohesionKpa: 14.0, gamma: 18.5 },
+  clay: { label: 'Clayey (φ=24°, c=18 kPa)', phi: 24.0, cohesionKpa: 18.0, gamma: 19.0 },
+  sandy: { label: 'Sandy Loam (φ=34°, c=8 kPa)', phi: 34.0, cohesionKpa: 8.0, gamma: 17.8 },
+};
+
 export const state = {
   activeView: 'dashboard',
-  weatherMode: 'demo',
+  weatherMode: 'manual',
+  allowExternalNetwork: false,
   weights: { ...DEFAULT_WEIGHTS },
   draftWeights: { ...DEFAULT_WEIGHTS },
   thresholds: { rainMm: 65, riskScore: 0.70 },
   cr: 0.036,
+  selectedCellId: null,
+  manualRain: {
+    current24h: 86.0,
+    soilMoisturePct: 44.5,
+    soilType: 'auto',
+    tempC: 22.0,
+    dailyLabels: ['D-3', 'D-2', 'D-1', 'Today', 'D+1', 'D+2', 'D+3'],
+    dailyValues: [43.0, 61.9, 77.4, 86.0, 92.9, 70.5, 51.6],
+    source: 'User Input',
+  },
   demoRain: {
     current24h: 86.0,
     soilMoisturePct: 44.5,
@@ -87,6 +104,12 @@ export const state = {
   inventory: [],
   computed: {
     compositeScore: 0.72,
+    meanLsi: 3.1,
+    maxLsi: 4.3,
+    soilType: 'laterite',
+    soilMode: 'auto',
+    soilLabel: 'Laterite (φ=31°, c=14 kPa)',
+    soilReason: 'Western Ghats humid tropical lateritic soil',
     overallRisk: 'HIGH',
     highRiskPct: 28.0,
     areaByClass: {},
@@ -94,6 +117,8 @@ export const state = {
     factorAvgPct: {},
     hitRatePct: 82.4,
     rocAuc: 0.84,
+    peakRiskPosition: null,
+    riskPositions: [],
   },
   drawing: {
     active: false,
@@ -112,8 +137,10 @@ export function escapeHtml(val) {
 }
 
 export function getActiveRainData() {
-  if (!state.studyArea) return state.demoRain;
-  return state.weatherMode === 'demo' ? state.demoRain : state.studyArea.liveWeather;
+  if (state.weatherMode === 'manual') return state.manualRain;
+  if (state.weatherMode === 'demo') return state.demoRain;
+  if (!state.studyArea) return state.manualRain;
+  return state.studyArea.liveWeather || state.manualRain;
 }
 
 export function applyServerPayload(payload) {
@@ -122,6 +149,10 @@ export function applyServerPayload(payload) {
     state.weights = { ...payload.config.weights };
     state.draftWeights = { ...payload.config.weights };
     state.thresholds = { ...payload.config.thresholds };
+    if (payload.config.manualRain) state.manualRain = { ...payload.config.manualRain };
+  }
+  if (typeof payload.allowExternalNetwork === 'boolean') {
+    state.allowExternalNetwork = payload.allowExternalNetwork;
   }
   if (typeof payload.cr === 'number') state.cr = payload.cr;
   if (payload.demoRain) state.demoRain = payload.demoRain;
@@ -132,6 +163,166 @@ export function applyServerPayload(payload) {
   if (payload.savedStudyAreas) state.savedStudyAreas = payload.savedStudyAreas;
   if (payload.snapshots) state.snapshots = payload.snapshots;
   if (payload.alerts) state.alerts = payload.alerts;
+}
+
+const PRESET_SOIL_PROFILES = {
+  kodagu: ['laterite', 'Western Ghats humid tropical lateritic soil'],
+  wayanad: ['laterite', 'Western Ghats tropical lateritic clay-loam'],
+  chikkamagaluru: ['laterite', 'Malnad humid lateritic slope profile'],
+  shivamogga: ['laterite', 'Sahyadri lateritic forest regolith'],
+  gaganbawada: ['laterite', 'Konkan–Sahyadri basaltic laterite'],
+  idukki: ['clay', 'High-Range deeply weathered clayey overburden'],
+  nilgiris: ['clay', 'Nilgiri deeply weathered lithomargic clay'],
+  joshimath: ['sandy', 'Himalayan colluvial sandy-silty debris'],
+};
+
+export function detectSoilType(studyArea) {
+  const pid = studyArea?.presetId;
+  if (pid && PRESET_SOIL_PROFILES[pid]) return PRESET_SOIL_PROFILES[pid];
+  const lat = Number(studyArea?.centroid?.[0] ?? 12.35);
+  const lng = Number(studyArea?.centroid?.[1] ?? 75.73);
+  const meanElev = Number(studyArea?.demStats?.meanElev ?? 650);
+  const meanSlope = Number(studyArea?.demStats?.meanSlope ?? 18);
+  const maxSlope = Number(studyArea?.demStats?.maxSlope ?? 28);
+
+  if (lat >= 25.0 || meanElev >= 1700) return ['sandy', 'High-altitude / Himalayan colluvial sandy-silty regolith'];
+  if (lat >= 8.0 && lat <= 20.5 && lng >= 72.5 && lng <= 78.2 && meanElev < 1100) {
+    return ['laterite', 'Humid tropical Western Ghats lateritic belt'];
+  }
+  if (meanElev >= 1100 || meanSlope < 16) return ['clay', 'Highland / plateau deeply weathered clayey soil'];
+  if (maxSlope >= 32) return ['sandy', 'Steep fractured colluvial slope regolith'];
+  if (meanSlope >= 18) return ['laterite', 'Moderately steep lateritic hill terrain'];
+  return ['clay', 'Fine-grained weathered clayey terrain'];
+}
+
+export function previewLocalScenario(rainMm, soilPct, requestedSoilType) {
+  if (!state.studyArea?.demGrid?.length) return;
+  const demGrid = state.studyArea.demGrid;
+  const active = demGrid.filter((c) => c.inside !== false);
+  const minElev = state.studyArea.demStats?.minElev ?? 0;
+  const maxElev = state.studyArea.demStats?.maxElev ?? 100;
+  const elevSpan = Math.max(50, maxElev - minElev);
+  let soilMode = 'manual';
+  let effectiveSoil = requestedSoilType;
+  let soilReason = 'Manual override selected';
+  if (!SOIL_PRESETS[requestedSoilType]) {
+    soilMode = 'auto';
+    [effectiveSoil, soilReason] = detectSoilType(state.studyArea);
+  }
+  const soil = SOIL_PRESETS[effectiveSoil] || SOIL_PRESETS.laterite;
+  const w = state.weights;
+
+  const rainBase = Math.min(4.85, Math.max(1.2, 1.15 + rainMm / 26));
+  const soilBase = Math.min(4.9, Math.max(1.3, 1.2 + soilPct / 14));
+  const counts = { 'Very Low': 0, Low: 0, Moderate: 0, High: 0, 'Very High': 0 };
+
+  const classify = (lsi) => {
+    if (lsi >= 4.05) return 'Very High';
+    if (lsi >= 3.35) return 'High';
+    if (lsi >= 2.65) return 'Moderate';
+    if (lsi >= 1.95) return 'Low';
+    return 'Very Low';
+  };
+
+  const calcFs = (slopeDeg) => {
+    const beta = (Math.max(1, Math.min(60, slopeDeg)) * Math.PI) / 180;
+    const phi = (soil.phi * Math.PI) / 180;
+    const z = 2.5;
+    const m = Math.min(1.0, Math.max(0.05, rainMm / 160));
+    const cosB = Math.cos(beta);
+    const sinB = Math.max(0.02, Math.sin(beta));
+    const normalStress = (soil.gamma * z - m * 9.81 * z) * cosB * cosB;
+    const fs = (soil.cohesionKpa + Math.max(0, normalStress) * Math.tan(phi)) / (soil.gamma * z * sinB * cosB);
+    const rounded = Number(Math.max(0.35, Math.min(3.5, fs)).toFixed(2));
+    return {
+      fs: rounded,
+      status: rounded < 1.0 ? 'Unstable' : rounded < 1.35 ? 'Marginal' : 'Stable',
+    };
+  };
+
+  demGrid.forEach((cell) => {
+    const elevNorm = (cell.elev - minElev) / elevSpan;
+    const rSlope = Math.min(5, Math.max(1, 1 + cell.slope / 9.2));
+    const rRain = Math.min(5, Math.max(1, rainBase * (0.86 + 0.28 * elevNorm)));
+    const lulcNoise = Math.sin(cell.lat * 55 + cell.lng * 40) * 0.5 + 0.5;
+    const rLulc = Math.min(5, Math.max(1.2, 1.6 + cell.slope / 22 + lulcNoise * 1.4));
+    const geoNoise = Math.cos(cell.lat * 42 - cell.lng * 38) * 0.5 + 0.5;
+    const rGeo = Math.min(5, Math.max(1.3, 1.8 + elevNorm * 1.6 + geoNoise * 1.2));
+    const rSoil = Math.min(5, Math.max(1.2, soilBase * 0.65 + (cell.slope / 24) * 1.4));
+    const convNorm = Math.max(0, Math.min(1, ((cell.convergence || 0) + 120) / 260));
+    const rDrain = Math.min(5, Math.max(1.3, 1.6 + convNorm * 2.2 + cell.slope / 35));
+
+    const rawLsi =
+      w.slope * rSlope +
+      w.rainfall * rRain +
+      w.lulc * rLulc +
+      w.geology * rGeo +
+      w.soil * rSoil +
+      w.drainage * rDrain;
+    cell.lsi = Number(Math.max(1, Math.min(5, rawLsi)).toFixed(2));
+    cell.riskClass = classify(cell.lsi);
+    cell.color = RISK_COLORS[cell.riskClass];
+    const fsInfo = calcFs(cell.slope);
+    cell.factorOfSafety = fsInfo.fs;
+    cell.fsStatus = fsInfo.status;
+    if (cell.inside !== false) counts[cell.riskClass] += 1;
+  });
+
+  const nActive = Math.max(1, active.length);
+  const meanLsi = active.reduce((s, c) => s + c.lsi, 0) / nActive;
+  const maxLsi = Math.max(...active.map((c) => c.lsi));
+  const score = Number(Math.max(0.1, Math.min(0.98, ((meanLsi * 0.52 + maxLsi * 0.48) - 1) / 4)).toFixed(2));
+  const highPct = Number((((counts.High + counts['Very High']) / nActive) * 100).toFixed(1));
+
+  let overallRisk = 'LOW';
+  if (score >= 0.80 || rainMm >= 115) overallRisk = 'CRITICAL';
+  else if (score >= state.thresholds.riskScore || rainMm >= state.thresholds.rainMm) overallRisk = 'HIGH';
+  else if (score >= 0.45) overallRisk = 'MODERATE';
+
+  const existingTips = new Map((state.computed.riskPositions || []).map((p) => [p.cellId, p.tippingRainMm]));
+  const ranked = [...active]
+    .sort((a, b) => b.lsi - a.lsi || b.slope - a.slope)
+    .map((c, idx) => {
+      const cellId = `R${c.row + 1}·C${c.col + 1}`;
+      return {
+        rank: idx + 1,
+        cellId,
+        lat: Number(c.lat.toFixed(5)),
+        lng: Number(c.lng.toFixed(5)),
+        lsi: c.lsi,
+        riskClass: c.riskClass,
+        color: c.color,
+        slope: c.slope,
+        elev: c.elev,
+        factorOfSafety: c.factorOfSafety,
+        fsStatus: c.fsStatus,
+        tippingRainMm: existingTips.has(cellId) ? existingTips.get(cellId) : c.tippingRainMm ?? null,
+        bounds: c.bounds,
+      };
+    });
+
+  state.weatherMode = 'manual';
+  state.manualRain = {
+    ...state.manualRain,
+    current24h: rainMm,
+    soilMoisturePct: soilPct,
+    soilType: soilMode === 'auto' ? 'auto' : effectiveSoil,
+  };
+  state.computed = {
+    ...state.computed,
+    compositeScore: score,
+    meanLsi: Number(meanLsi.toFixed(2)),
+    maxLsi: Number(maxLsi.toFixed(2)),
+    soilType: effectiveSoil,
+    soilMode,
+    soilLabel: soil.label,
+    soilReason,
+    overallRisk,
+    highRiskPct: highPct,
+    cellCountByClass: counts,
+    peakRiskPosition: ranked[0] || null,
+    riskPositions: ranked,
+  };
 }
 
 export function computeAhpConsistencyRatio(weightsObj) {

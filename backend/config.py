@@ -41,3 +41,19 @@ MONSOON_DEMO_RAIN = {
     "dailyLabels": ["D-3", "D-2", "D-1", "Today", "D+1", "D+2", "D+3"],
     "dailyValues": [42.5, 64.2, 78.4, 86.0, 94.0, 71.5, 53.0],
 }
+
+SOIL_PRESETS = {
+    "laterite": {"label": "Laterite (φ=31°, c=14 kPa)", "phi": 31.0, "cohesionKpa": 14.0, "gamma": 18.5},
+    "clay": {"label": "Clayey (φ=24°, c=18 kPa)", "phi": 24.0, "cohesionKpa": 18.0, "gamma": 19.0},
+    "sandy": {"label": "Sandy Loam (φ=34°, c=8 kPa)", "phi": 34.0, "cohesionKpa": 8.0, "gamma": 17.8},
+}
+
+DEFAULT_MANUAL_RAIN = {
+    "current24h": 86.0,
+    "soilMoisturePct": 44.5,
+    "soilType": "auto",
+    "tempC": 22.0,
+    "dailyLabels": ["D-3", "D-2", "D-1", "Today", "D+1", "D+2", "D+3"],
+    "dailyValues": [43.0, 61.9, 77.4, 86.0, 92.9, 70.5, 51.6],
+    "source": "User Input",
+}

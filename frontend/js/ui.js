@@ -168,31 +168,18 @@ export function renderHeaderAndBanner() {
   document.getElementById('headerStudyAreaName').textContent = state.studyArea.name;
   document.getElementById('headerStudyAreaSource').textContent = state.studyArea.source;
   document.getElementById('mapOverlayTitle').textContent = state.studyArea.name;
-  document.getElementById('mapOverlayMeta').textContent = state.studyArea.demLive
-    ? `Copernicus 90m DEM · ${state.studyArea.areaKm2.toLocaleString()} km²`
-    : `Synthetic DEM Fallback · ${state.studyArea.areaKm2.toLocaleString()} km²`;
+  document.getElementById('mapOverlayMeta').textContent = `Local DEM Grid · ${state.studyArea.areaKm2.toLocaleString()} km²`;
 
   document.getElementById('statusBackendBadge').textContent = 'SQLite Ready';
-  document.getElementById('statusDemBadge').textContent = state.studyArea.demLive ? '90m Live' : 'Fallback';
-  document.getElementById('statusDemBadge').className = state.studyArea.demLive
-    ? 'font-semibold text-emerald-300'
-    : 'font-semibold text-amber-300';
-  document.getElementById('statusWeatherBadge').textContent = state.studyArea.weatherLive
-    ? `${state.studyArea.liveWeather.current24h} mm Live`
-    : 'Fallback';
-  document.getElementById('statusWeatherBadge').className = state.studyArea.weatherLive
-    ? 'font-semibold text-emerald-300'
-    : 'font-semibold text-amber-300';
+  document.getElementById('statusDemBadge').textContent = state.allowExternalNetwork && state.studyArea.demLive ? '90m Live' : 'Offline DEM';
+  document.getElementById('statusDemBadge').className = 'font-semibold text-emerald-300';
+  document.getElementById('statusWeatherBadge').textContent = `${rain.current24h} mm (User)`;
+  document.getElementById('statusWeatherBadge').className = 'font-semibold text-emerald-300';
+  const geoBadge = document.getElementById('statusGeoBadge');
+  if (geoBadge) geoBadge.textContent = state.allowExternalNetwork ? 'Nominatim' : 'Offline Presets';
 
-  const bLive = document.getElementById('btnModeLive');
-  const bDemo = document.getElementById('btnModeDemo');
-  if (state.weatherMode === 'live') {
-    bLive.className = 'px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all flex items-center gap-1.5 bg-emerald-600 text-white shadow-xs';
-    bDemo.className = 'px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all flex items-center gap-1.5 text-slate-600 hover:bg-slate-100';
-  } else {
-    bDemo.className = 'px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all flex items-center gap-1.5 bg-orange-500 text-white shadow-xs';
-    bLive.className = 'px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all flex items-center gap-1.5 text-slate-600 hover:bg-slate-100';
-  }
+  const headerRainBadge = document.getElementById('headerManualRainBadge');
+  if (headerRainBadge) headerRainBadge.textContent = `${rain.current24h} mm / 24h`;
 
   const pill = document.getElementById('headerWarningPill');
   const pillTxt = document.getElementById('headerWarningText');
@@ -265,9 +252,106 @@ export function renderDashboardCards() {
   document.getElementById('kpiRainfall').className = `text-2xl sm:text-3xl font-extrabold tracking-tight ${
     rain.current24h >= state.thresholds.rainMm ? 'text-orange-500' : 'text-teal-600'
   }`;
-  document.getElementById('kpiRainfallSub').textContent = `${state.weatherMode === 'demo' ? 'Monsoon Demo' : 'Open-Meteo Live'} · Soil ${rain.soilMoisturePct}%`;
+  document.getElementById('kpiRainfallSub').textContent = `User-Fed Rainfall · Soil ${rain.soilMoisturePct}%`;
   document.getElementById('kpiMaxSlope').textContent = `${dem.maxSlope}°`;
   document.getElementById('kpiElevRange').textContent = `DEM: ${dem.minElev.toLocaleString()}m – ${dem.maxElev.toLocaleString()}m`;
+
+  const rainInp = document.getElementById('manualRainInput');
+  const rainSlider = document.getElementById('manualRainSlider');
+  const rainSliderLbl = document.getElementById('manualRainSliderLbl');
+  const soilInp = document.getElementById('manualSoilInput');
+  const soilSel = document.getElementById('manualSoilSelect');
+  if (rainInp && document.activeElement !== rainInp) rainInp.value = rain.current24h;
+  if (rainSlider && document.activeElement !== rainSlider) rainSlider.value = Math.min(250, Math.max(0, rain.current24h));
+  if (rainSliderLbl) rainSliderLbl.textContent = `${rain.current24h} mm`;
+  if (soilInp && document.activeElement !== soilInp) soilInp.value = rain.soilMoisturePct;
+  if (soilSel) {
+    soilSel.value = state.computed.soilMode === 'manual' && rain.soilType ? rain.soilType : 'auto';
+  }
+  const soilInfoEl = document.getElementById('detectedSoilInfo');
+  if (soilInfoEl) {
+    const label = state.computed.soilLabel || 'Laterite (φ=31°, c=14 kPa)';
+    const reason = state.computed.soilReason || '';
+    soilInfoEl.textContent =
+      state.computed.soilMode === 'manual'
+        ? `Manual override: ${label}`
+        : `Auto-detected: ${label}${reason ? ` · ${reason}` : ''}`;
+  }
+
+  const avgLsiEl = document.getElementById('weightedAvgLsiText');
+  if (avgLsiEl) {
+    const meanLsi = Number(state.computed.meanLsi || 3.0).toFixed(2);
+    const maxLsi = Number(state.computed.maxLsi || 3.0).toFixed(2);
+    avgLsiEl.textContent = `Weighted Avg LSI: ${meanLsi} / 5.00 (Peak: ${maxLsi})`;
+  }
+
+  const peakCard = document.getElementById('peakRiskPositionSummary');
+  const posListEl = document.getElementById('topRiskPositionsList');
+  const peak = state.computed.peakRiskPosition;
+  const positions = state.computed.riskPositions || [];
+  const inspected =
+    (state.selectedCellId && positions.find((p) => p.cellId === state.selectedCellId)) || peak;
+  if (peakCard && posListEl) {
+    if (inspected) {
+      const isPeakCell = peak && inspected.cellId === peak.cellId;
+      const fsVal = Number(inspected.factorOfSafety ?? 1.2);
+      const fsStatus = inspected.fsStatus || (fsVal < 1.0 ? 'Unstable' : fsVal < 1.35 ? 'Marginal' : 'Stable');
+      const fsColor = fsVal < 1.0 ? '#dc2626' : fsVal < 1.35 ? '#f97316' : '#15803d';
+      const fsWidth = Math.min(100, Math.max(8, (fsVal / 2.5) * 100));
+      const tipText =
+        inspected.tippingRainMm !== null && inspected.tippingRainMm !== undefined
+          ? `${inspected.tippingRainMm} mm`
+          : '>250 mm';
+
+      peakCard.innerHTML = `
+        <div class="space-y-2.5">
+          <div class="flex items-start justify-between gap-2">
+            <div>
+              <div class="text-[10px] font-bold uppercase tracking-wider text-slate-400">${isPeakCell ? 'Primary Risk Zone' : 'Selected Risk Zone'}</div>
+              <div class="text-sm font-extrabold text-slate-900 mt-0.5">Cell ${escapeHtml(inspected.cellId)} · <span style="color:${inspected.color}">${escapeHtml(inspected.riskClass)}</span></div>
+              <div class="text-xs font-mono text-slate-600 mt-0.5">${Number(inspected.lat).toFixed(4)}°N, ${Number(inspected.lng).toFixed(4)}°E</div>
+              <div class="text-[11px] text-slate-500 mt-1">LSI <strong>${inspected.lsi}</strong> · Slope <strong>${inspected.slope}°</strong> · Tipping Rain <strong>${tipText}</strong></div>
+            </div>
+            <button onclick="locateRiskCell('${escapeHtml(inspected.cellId)}')" class="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold shrink-0 transition">
+              Locate
+            </button>
+          </div>
+          <div class="pt-2 border-t border-rose-200/70 space-y-1">
+            <div class="flex items-center justify-between text-[11px]">
+              <span class="font-semibold text-slate-600">Factor of Safety (${escapeHtml(state.computed.soilLabel?.split(' ')[0] || 'Laterite')}, ${state.computed.soilMode === 'manual' ? 'Manual' : 'Auto'})</span>
+              <span class="font-mono font-extrabold" style="color:${fsColor}">Fs = ${fsVal.toFixed(2)} (${escapeHtml(fsStatus)})</span>
+            </div>
+            <div class="w-full h-2 rounded-full bg-white/80 overflow-hidden border border-slate-200/70">
+              <div class="h-full rounded-full transition-all duration-300" style="width:${fsWidth.toFixed(0)}%;background:${fsColor}"></div>
+            </div>
+          </div>
+        </div>
+      `;
+      posListEl.innerHTML = positions
+        .slice(0, 5)
+        .map(
+          (p) => `
+          <button onclick="locateRiskCell('${escapeHtml(p.cellId)}')" class="w-full text-left px-3 py-2 rounded-xl ${p.cellId === inspected.cellId ? 'bg-emerald-50 border-emerald-300' : 'bg-slate-50 border-slate-100 hover:bg-emerald-50/70'} border flex items-center justify-between gap-2 transition text-xs">
+            <div class="min-w-0">
+              <div class="font-bold text-slate-800 flex items-center gap-1.5">
+                <span class="w-2 h-2 rounded-full shrink-0" style="background:${p.color}"></span>
+                <span>#${p.rank} ${escapeHtml(p.cellId)}</span>
+                <span class="font-mono text-[11px] font-normal text-slate-500">Fs ${Number(p.factorOfSafety ?? 1.2).toFixed(2)}</span>
+              </div>
+            </div>
+            <div class="flex items-center gap-2 shrink-0">
+              <span class="font-mono font-bold text-slate-800">LSI ${p.lsi}</span>
+              <span class="px-2 py-0.5 rounded-full text-[10px] font-bold text-white" style="background:${p.color}">${escapeHtml(p.riskClass)}</span>
+            </div>
+          </button>
+        `
+        )
+        .join('');
+    } else {
+      peakCard.textContent = 'Run calculation to locate highest-risk zone.';
+      posListEl.innerHTML = '';
+    }
+  }
 
   const offset = 301.59 * (1 - compositeScore);
   const ringColor = compositeScore >= 0.78 ? '#dc2626' : compositeScore >= 0.62 ? '#f97316' : compositeScore >= 0.45 ? '#eab308' : '#10b981';
@@ -333,16 +417,11 @@ export function renderStudyAreaStats() {
   document.getElementById('saStatElev').textContent = `${d.minElev.toLocaleString()} / ${d.meanElev.toLocaleString()} / ${d.maxElev.toLocaleString()} m`;
   document.getElementById('saStatSlope').textContent = `${d.meanSlope}° / ${d.maxSlope}°`;
   document.getElementById('saStatCells').textContent = `${activeCount} Active Cells (5×5 Grid)`;
-  document.getElementById('saStatDemMode').textContent = sa.demLive ? 'Copernicus 90m Live' : 'Synthetic Fallback';
+  document.getElementById('saStatDemMode').textContent = state.allowExternalNetwork && sa.demLive ? 'Copernicus 90m Live' : 'Offline DEM Grid';
 
   const rain = getActiveRainData();
   document.getElementById('anRain24h').textContent = `${rain.current24h} mm`;
-  document.getElementById('anRainMode').textContent =
-    state.weatherMode === 'demo'
-      ? 'Monsoon Peak Demo (86 mm)'
-      : sa.weatherLive
-      ? 'Open-Meteo Live API'
-      : 'Offline Fallback';
+  document.getElementById('anRainMode').textContent = `User-Fed Rainfall (${rain.current24h} mm)`;
   document.getElementById('anSoilMoisture').textContent = `${rain.soilMoisturePct}%`;
   document.getElementById('anRelief').textContent = `${(d.maxElev - d.minElev).toLocaleString()} m`;
   document.getElementById('anElevMinMax').textContent = `${d.minElev.toLocaleString()} m – ${d.maxElev.toLocaleString()} m ASL`;
