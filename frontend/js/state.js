@@ -21,6 +21,10 @@ export const PAGE_META = {
     title: 'Full Risk Map Explorer',
     subtitle: 'Interactive susceptibility grid, custom polygon drawing & backend point-click inspector',
   },
+  'terrain-3d': {
+    title: '3D Terrain & Susceptibility View',
+    subtitle: 'Interactive 3D DEM surface mesh colored by >30° slope susceptibility, water/flat zones & hotspots',
+  },
   'ahp-analysis': {
     title: 'AHP & Weighted Overlay Analysis',
     subtitle: 'Tune 6 civil engineering conditioning weights, validate Saaty CR & persist thresholds',
@@ -96,7 +100,7 @@ export const state = {
   layers: {
     boundary: true,
     zones: true,
-    demPoints: false,
+    demPoints: true,
     hotspots: true,
     zoneOpacity: 0.55,
   },
@@ -259,12 +263,24 @@ export function previewLocalScenario(rainMm, soilPct, requestedSoilType) {
       w.geology * rGeo +
       w.soil * rSoil +
       w.drainage * rDrain;
-    cell.lsi = Number(Math.max(1, Math.min(5, rawLsi)).toFixed(2));
-    cell.riskClass = classify(cell.lsi);
+    const boundedRaw = Number(Math.max(1, Math.min(5, rawLsi)).toFixed(2));
+    const nameLow = (state.studyArea.name || '').toLowerCase();
+    const waterNamed = ['lake', 'reservoir', 'ocean', 'sea', 'lagoon', 'river', 'bay', 'dam'].some((t) => nameLow.includes(t));
+    const isWater =
+      cell.elev <= 2 ||
+      (cell.slope <= 1.8 && (cell.convergence || 0) >= 10 && cell.elev <= minElev + 15) ||
+      (waterNamed && cell.slope < 5);
+    const isFlat = cell.slope < 5.0;
+    const lowOnly = isWater || isFlat || cell.slope <= 30.0;
+
+    cell.isWater = isWater;
+    cell.isFlat = isFlat;
+    cell.lsi = lowOnly ? Number(Math.min(2.45, Math.max(1.95, boundedRaw * 0.68)).toFixed(2)) : boundedRaw;
+    cell.riskClass = lowOnly ? 'Low' : classify(cell.lsi);
     cell.color = RISK_COLORS[cell.riskClass];
     const fsInfo = calcFs(cell.slope);
-    cell.factorOfSafety = fsInfo.fs;
-    cell.fsStatus = fsInfo.status;
+    cell.factorOfSafety = isWater || isFlat ? Math.max(1.55, fsInfo.fs) : fsInfo.fs;
+    cell.fsStatus = isWater || isFlat ? 'Stable' : fsInfo.status;
     if (cell.inside !== false) counts[cell.riskClass] += 1;
   });
 
@@ -272,12 +288,17 @@ export function previewLocalScenario(rainMm, soilPct, requestedSoilType) {
   const meanLsi = active.reduce((s, c) => s + c.lsi, 0) / nActive;
   const maxLsi = Math.max(...active.map((c) => c.lsi));
   const score = Number(Math.max(0.1, Math.min(0.98, ((meanLsi * 0.52 + maxLsi * 0.48) - 1) / 4)).toFixed(2));
-  const highPct = Number((((counts.High + counts['Very High']) / nActive) * 100).toFixed(1));
+  const highCount = counts.High + counts['Very High'];
+  const highPct = Number(((highCount / nActive) * 100).toFixed(1));
 
   let overallRisk = 'LOW';
-  if (score >= 0.80 || rainMm >= 115) overallRisk = 'CRITICAL';
-  else if (score >= state.thresholds.riskScore || rainMm >= state.thresholds.rainMm) overallRisk = 'HIGH';
-  else if (score >= 0.45) overallRisk = 'MODERATE';
+  if (highCount > 0) {
+    if (score >= 0.80 || rainMm >= 115) overallRisk = 'CRITICAL';
+    else if (score >= state.thresholds.riskScore || rainMm >= state.thresholds.rainMm) overallRisk = 'HIGH';
+    else if (score >= 0.45) overallRisk = 'MODERATE';
+  } else if (counts.Moderate > 0 && score >= 0.45) {
+    overallRisk = 'MODERATE';
+  }
 
   const existingTips = new Map((state.computed.riskPositions || []).map((p) => [p.cellId, p.tippingRainMm]));
   const ranked = [...active]

@@ -10,9 +10,9 @@ def main():
     parser = argparse.ArgumentParser(description="GeoRisk — Landslide Intelligence Full-Stack Server")
     parser.add_argument("--host", default=DEFAULT_HOST, help=f"Bind host (default: {DEFAULT_HOST})")
     parser.add_argument("--port", type=int, default=DEFAULT_PORT, help=f"Bind port (default: {DEFAULT_PORT})")
-    parser.add_argument("--live", action="store_true", help="Enable external Open-Meteo/Nominatim network calls (disabled by default)")
+    parser.add_argument("--offline", action="store_true", help="Disable external Nominatim/Open-Meteo network calls")
     args = parser.parse_args()
-    run_server(host=args.host, port=args.port, allow_external_network=args.live)
+    run_server(host=args.host, port=args.port, allow_external_network=not args.offline)
 
 
 if __name__ == "__main__":

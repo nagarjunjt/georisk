@@ -83,6 +83,10 @@
             <svg class="w-4 h-4 shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M9 20l-5.447-2.724A1 1 0 013 16.382V5.618a1 1 0 011.447-.894L9 7m0 13l6-3m-6 3V7m6 10l4.553 2.276A1 1 0 0021 18.382V7.618a1 1 0 00-.553-.894L15 4m0 13V4m0 0L9 7"/></svg>
             <span>Full Risk Map Explorer</span>
           </button>
+          <button data-nav="terrain-3d" onclick="switchView('terrain-3d')" class="nav-btn w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium transition-all text-left">
+            <svg class="w-4 h-4 shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M21 16V8a2 2 0 00-1-1.73l-7-4a2 2 0 00-2 0l-7 4A2 2 0 003 8v8a2 2 0 001 1.73l7 4a2 2 0 002 0l7-4A2 2 0 0021 16z"/><path stroke-linecap="round" stroke-linejoin="round" d="M3.27 6.96L12 12.01l8.73-5.05M12 22.08V12"/></svg>
+            <span>3D Terrain View</span>
+          </button>
         </div>
       </div>
 
@@ -113,7 +117,7 @@
     <div class="p-3.5 mt-auto">
       <div class="rounded-2xl bg-[#132622] border border-emerald-500/20 p-3.5 space-y-2">
         <div class="flex items-center justify-between">
-          <span class="text-[10px] font-bold uppercase tracking-[0.14em] text-emerald-300">Offline Stack Mode</span>
+          <span class="text-[10px] font-bold uppercase tracking-[0.14em] text-emerald-300">System Stack Mode</span>
           <span id="sidebarSyncDot" class="flex h-2.5 w-2.5 relative">
             <span class="relative inline-flex rounded-full h-2.5 w-2.5 bg-emerald-400"></span>
           </span>
@@ -206,10 +210,18 @@
           </div>
 
           <div class="flex flex-wrap items-center gap-2">
-            <button onclick="focusManualRainfallBox()" class="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-white border border-slate-200 hover:border-emerald-400 text-[11px] font-bold text-slate-700 shadow-xs transition">
-              <span class="w-2 h-2 rounded-full bg-teal-500"></span>
-              <span>Offline · User Rainfall: <strong id="headerManualRainBadge" class="text-teal-700">86 mm / 24h</strong></span>
-              <span class="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 text-[10px]">Feed</span>
+            <div class="inline-flex items-center bg-white rounded-xl p-1 border border-slate-200 shadow-xs" role="group" aria-label="Rainfall Input Mode">
+              <button id="hdrRainManual" onclick="setRainfallFeedMode('manual')" class="px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all flex items-center gap-1.5 bg-emerald-600 text-white">
+                <span class="w-1.5 h-1.5 rounded-full bg-white"></span>
+                Manual Feed
+              </button>
+              <button id="hdrRainAuto" onclick="setRainfallFeedMode('auto')" class="px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all flex items-center gap-1.5 text-slate-600 hover:bg-slate-100">
+                <span class="w-1.5 h-1.5 rounded-full bg-teal-500"></span>
+                Auto Rainfall
+              </button>
+            </div>
+            <button onclick="focusManualRainfallBox()" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white border border-slate-200 hover:border-emerald-400 text-[11px] font-bold text-slate-700 shadow-xs transition">
+              <strong id="headerManualRainBadge" class="text-teal-700">86 mm / 24h</strong>
             </button>
 
             <div id="headerWarningPill" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold border shadow-xs">
@@ -316,9 +328,12 @@
             <div class="px-5 py-4 border-b border-slate-100 flex flex-wrap items-center justify-between gap-3 relative">
               <div>
                 <h2 class="text-base sm:text-lg font-bold text-slate-900">Landslide Susceptibility Map</h2>
-                <p id="dashMapSubtitle" class="text-xs text-slate-500">Copernicus 90m DEM 5×5 slope grid &amp; AHP weighted-overlay</p>
+                <p id="dashMapSubtitle" class="text-xs text-slate-500">8×8 multi-point DEM grid · Slope &gt; 30° risk (≤30° / Flat / Water = Low)</p>
               </div>
               <div class="flex items-center gap-2 relative">
+                <button onclick="switchView('terrain-3d')" class="px-3.5 py-2 rounded-xl border border-teal-200 bg-teal-50 hover:bg-teal-100 text-xs font-bold text-teal-800 flex items-center gap-1.5 transition shadow-xs">
+                  <span>3D View</span>
+                </button>
                 <button id="dashLayersBtn" onclick="toggleDashLayersPopover()" class="px-3.5 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 flex items-center gap-1.5 transition shadow-xs">
                   <svg class="w-3.5 h-3.5 text-slate-500" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 2L2 7l10 5 10-5-10-5zM2 17l10 5 10-5M2 12l10 5 10-5"/></svg>
                   Layers
@@ -353,8 +368,8 @@
                       <input type="checkbox" checked onchange="toggleMapOverlay('zones', this.checked)" class="layer-chk-zones rounded text-emerald-600" />
                     </label>
                     <label class="flex items-center justify-between cursor-pointer">
-                      <span class="text-slate-700 font-medium">DEM Sample Points</span>
-                      <input type="checkbox" onchange="toggleMapOverlay('demPoints', this.checked)" class="layer-chk-demPoints rounded text-emerald-600" />
+                      <span class="text-slate-700 font-medium">Sample Points (64)</span>
+                      <input type="checkbox" checked onchange="toggleMapOverlay('demPoints', this.checked)" class="layer-chk-demPoints rounded text-emerald-600" />
                     </label>
                     <label class="flex items-center justify-between cursor-pointer">
                       <span class="text-slate-700 font-medium">Hotspots / Events</span>
@@ -387,16 +402,31 @@
           </div>
 
           <div class="xl:col-span-4 space-y-6">
-            <!-- Feed Rainfall Data Form -->
-            <div class="bg-white rounded-2xl border border-emerald-200/80 p-5 shadow-xs">
-              <div class="flex items-center justify-between mb-3">
+            <!-- Feed Rainfall Data Form (Manual & Auto Toggle) -->
+            <div class="bg-white rounded-2xl border border-emerald-200/80 p-5 shadow-xs space-y-3">
+              <div class="flex items-center justify-between gap-2">
                 <div>
                   <h2 class="text-base font-bold text-slate-900">Feed Rainfall &amp; Soil Data</h2>
-                  <p class="text-xs text-slate-500">Stress-test rainfall slider &amp; calculate weighted risk + Fs</p>
+                  <p class="text-xs text-slate-500">Manual entry or live Open-Meteo auto rainfall</p>
                 </div>
-                <span class="px-2 py-0.5 rounded-md bg-teal-50 text-teal-700 text-[10px] font-bold uppercase">Offline Mode</span>
+                <div class="inline-flex items-center bg-slate-100 rounded-lg p-0.5 text-[11px] font-bold shrink-0">
+                  <button type="button" id="btnRainManual" onclick="setRainfallFeedMode('manual')" class="px-2.5 py-1 rounded-md bg-emerald-600 text-white transition">Manual</button>
+                  <button type="button" id="btnRainAuto" onclick="setRainfallFeedMode('auto')" class="px-2.5 py-1 rounded-md text-slate-600 hover:text-slate-900 transition">Auto</button>
+                </div>
               </div>
-              <form onsubmit="submitManualRainfallForm(event)" class="space-y-3 text-xs">
+
+              <div id="autoRainBox" class="hidden rounded-xl bg-teal-50 border border-teal-200 p-3.5 text-xs space-y-2.5">
+                <div class="flex items-center justify-between">
+                  <span class="font-bold text-teal-900">Auto Rainfall Feed (Open-Meteo Live)</span>
+                  <span id="autoRainBadge" class="px-2 py-0.5 rounded-full bg-teal-600 text-white text-[10px] font-bold">Auto</span>
+                </div>
+                <div id="autoRainSummary" class="text-teal-800">Fetching live 24h precipitation &amp; soil moisture...</div>
+                <button type="button" onclick="setRainfallFeedMode('auto')" class="w-full py-2 rounded-xl bg-teal-600 hover:bg-teal-700 text-white font-bold transition shadow-xs">
+                  Refresh Auto Rainfall &amp; Recalculate
+                </button>
+              </div>
+
+              <form id="manualRainForm" onsubmit="submitManualRainfallForm(event)" class="space-y-3 text-xs">
                 <div>
                   <div class="flex items-center justify-between mb-1">
                     <label for="manualRainSlider" class="font-semibold text-slate-600">Tipping-Point Rainfall Slider</label>
@@ -414,16 +444,6 @@
                     <input id="manualSoilInput" type="number" step="0.5" min="0" max="100" placeholder="Auto" value="44.5" class="w-full px-3 py-2 rounded-xl border border-slate-200 focus:border-emerald-500 focus:outline-none font-semibold text-slate-800" />
                   </div>
                 </div>
-                <div>
-                  <label for="manualSoilSelect" class="block font-semibold text-slate-600 mb-1">Geotechnical Soil Type</label>
-                  <select id="manualSoilSelect" onchange="onSoilTypeChange(this.value)" class="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white focus:border-emerald-500 focus:outline-none font-semibold text-slate-700">
-                    <option value="auto">Auto-Detect (By Region &amp; DEM Terrain)</option>
-                    <option value="laterite">Override: Laterite (φ=31°, c=14 kPa)</option>
-                    <option value="clay">Override: Clayey (φ=24°, c=18 kPa)</option>
-                    <option value="sandy">Override: Sandy Loam (φ=34°, c=8 kPa)</option>
-                  </select>
-                  <div id="detectedSoilInfo" class="mt-1 text-[11px] font-medium text-teal-700">Auto-detected: Laterite</div>
-                </div>
                 <div class="flex flex-wrap gap-1.5">
                   <button type="button" onclick="quickFeedRainfall(20, 26)" class="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-emerald-50 text-slate-700 hover:text-emerald-800 font-semibold transition">20 mm (Light)</button>
                   <button type="button" onclick="quickFeedRainfall(55, 36)" class="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-amber-50 text-slate-700 hover:text-amber-800 font-semibold transition">55 mm (Mod)</button>
@@ -434,6 +454,17 @@
                   Save &amp; Calculate Weighted Risk
                 </button>
               </form>
+
+              <div class="text-xs pt-1 border-t border-slate-100">
+                <label for="manualSoilSelect" class="block font-semibold text-slate-600 mb-1">Geotechnical Soil Type</label>
+                <select id="manualSoilSelect" onchange="onSoilTypeChange(this.value)" class="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white focus:border-emerald-500 focus:outline-none font-semibold text-slate-700">
+                  <option value="auto">Auto-Detect (By Region &amp; DEM Terrain)</option>
+                  <option value="laterite">Override: Laterite (φ=31°, c=14 kPa)</option>
+                  <option value="clay">Override: Clayey (φ=24°, c=18 kPa)</option>
+                  <option value="sandy">Override: Sandy Loam (φ=34°, c=8 kPa)</option>
+                </select>
+                <div id="detectedSoilInfo" class="mt-1 text-[11px] font-medium text-teal-700">Auto-detected: Laterite</div>
+              </div>
             </div>
 
             <div class="bg-white rounded-2xl border border-slate-200/80 p-5 shadow-xs">
@@ -653,8 +684,8 @@
                 <input type="checkbox" checked onchange="toggleMapOverlay('zones', this.checked)" class="layer-chk-zones rounded text-emerald-600" />
               </label>
               <label class="flex items-center justify-between cursor-pointer">
-                <span class="text-slate-700 font-medium">DEM Sample Points (25)</span>
-                <input type="checkbox" onchange="toggleMapOverlay('demPoints', this.checked)" class="layer-chk-demPoints rounded text-emerald-600" />
+                <span class="text-slate-700 font-medium">Sample Points (64)</span>
+                <input type="checkbox" checked onchange="toggleMapOverlay('demPoints', this.checked)" class="layer-chk-demPoints rounded text-emerald-600" />
               </label>
               <label class="flex items-center justify-between cursor-pointer">
                 <span class="text-slate-700 font-medium">Hotspots (<span class="inv-count-inline">12</span>)</span>
@@ -708,6 +739,54 @@
                 <div class="text-[10px] text-slate-400">Local Slope</div>
                 <div id="inspSlope" class="font-bold text-slate-800 mt-0.5">--°</div>
               </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW 3B: 3D TERRAIN & SUSCEPTIBILITY VIEW -->
+      <section id="view-terrain-3d" class="app-view hidden">
+        <div class="bg-[#0b1715] rounded-2xl border border-emerald-900/60 shadow-lg overflow-hidden relative h-[calc(100vh-210px)] min-h-[560px]">
+          <canvas id="terrain3dCanvas" class="w-full h-full block cursor-grab active:cursor-grabbing"></canvas>
+
+          <!-- Top-Left Controls -->
+          <div class="absolute top-4 left-4 z-10 bg-[#0f1f1c]/90 backdrop-blur-md border border-emerald-500/25 rounded-2xl p-3.5 text-xs text-slate-100 space-y-3 w-72 shadow-xl">
+            <div class="flex items-center justify-between border-b border-white/10 pb-2">
+              <span class="font-bold text-emerald-300">3D Terrain Surface</span>
+              <span id="terrain3dAreaLabel" class="text-[11px] text-slate-300 truncate max-w-[140px]">Kodagu</span>
+            </div>
+            <div>
+              <div class="flex justify-between text-[11px] mb-1">
+                <span class="text-slate-300">Vertical Relief</span>
+                <span id="terrain3dExagLbl" class="font-mono font-bold text-emerald-300">2.0×</span>
+              </div>
+              <input id="terrain3dExagSlider" type="range" min="0.8" max="4.0" step="0.2" value="2.0" oninput="set3DExaggeration(this.value)" class="w-full h-1.5 bg-slate-700 rounded-lg cursor-pointer" />
+            </div>
+            <div class="space-y-1.5">
+              <div class="text-[11px] text-slate-300 font-semibold">Color Overlay</div>
+              <div class="flex flex-wrap gap-1.5">
+                <button onclick="set3DColorMode('risk')" data-t3d-mode="risk" class="t3d-mode-btn px-3 py-1.5 rounded-lg text-xs font-bold bg-emerald-600 text-white transition">Risk Class</button>
+                <button onclick="set3DColorMode('slope')" data-t3d-mode="slope" class="t3d-mode-btn px-3 py-1.5 rounded-lg text-xs font-semibold bg-white/10 text-slate-200 hover:bg-white/20 transition">Slope (&gt;30°)</button>
+                <button onclick="set3DColorMode('elevation')" data-t3d-mode="elevation" class="t3d-mode-btn px-3 py-1.5 rounded-lg text-xs font-semibold bg-white/10 text-slate-200 hover:bg-white/20 transition">Elevation</button>
+              </div>
+            </div>
+            <div class="flex gap-2 pt-1 border-t border-white/10">
+              <button id="terrain3dAutoBtn" onclick="toggle3DAutoRotate()" class="flex-1 px-3 py-1.5 rounded-lg text-xs font-semibold bg-white/10 text-slate-200 hover:bg-white/20 transition">Auto-Spin</button>
+              <button onclick="reset3DCamera()" class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-white/10 text-slate-200 hover:bg-white/20 transition">Reset View</button>
+            </div>
+          </div>
+
+          <!-- Bottom Bar: Legend + Hover Inspector (non-overlapping) -->
+          <div class="absolute bottom-4 left-4 right-4 z-10 flex flex-wrap items-end justify-between gap-2 pointer-events-none">
+            <div class="bg-[#0f1f1c]/90 backdrop-blur-md border border-emerald-500/25 rounded-xl px-3.5 py-2 text-[11px] text-slate-200 flex flex-wrap items-center gap-x-3 gap-y-1 pointer-events-auto">
+              <span class="flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-xs bg-[#0ea5e9]"></span>Water (Low)</span>
+              <span class="flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-xs bg-[#84cc16]"></span>Low (≤30° / Flat)</span>
+              <span class="flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-xs bg-[#eab308]"></span>Moderate (&gt;30°)</span>
+              <span class="flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-xs bg-[#f97316]"></span>High (&gt;30°)</span>
+              <span class="flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-xs bg-[#dc2626]"></span>Very High (&gt;30°)</span>
+            </div>
+            <div id="terrain3dHoverHud" class="bg-[#0f1f1c]/90 backdrop-blur-md border border-emerald-500/25 rounded-xl px-3.5 py-2 text-xs text-slate-200 shadow-xl pointer-events-auto">
+              <div class="text-[11px] text-slate-300">Drag to rotate 3D terrain · Scroll to zoom · Hover surface to inspect cell</div>
             </div>
           </div>
         </div>
@@ -901,9 +980,9 @@
           <div class="flex flex-col md:flex-row md:items-start md:justify-between gap-4 border-b border-slate-200 pb-6">
             <div>
               <div class="inline-flex items-center gap-2 px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-700 text-[11px] font-bold mb-2">
-                Department of Civil Engineering · Acharya Institute of Technology (BCV586)
+                GeoRisk — Landslide Intelligence · Technical Assessment Report
               </div>
-              <h2 class="text-xl sm:text-2xl font-extrabold text-slate-900">Real-Time Landslide Monitoring &amp; Early Warning Report</h2>
+              <h2 class="text-xl sm:text-2xl font-extrabold text-slate-900">Landslide Susceptibility &amp; Early Warning Report</h2>
               <p class="text-xs sm:text-sm text-slate-500 mt-1">
                 Active Study Area: <strong id="reportAreaName" class="text-emerald-700">Kodagu, Karnataka</strong> · Generated: <span id="reportTimestamp"></span>
               </p>
@@ -916,21 +995,12 @@
             </div>
           </div>
 
-          <div class="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
-            <div class="p-4 rounded-xl bg-slate-50 border border-slate-100 space-y-1.5">
-              <div class="font-bold uppercase tracking-wider text-[10px] text-slate-400">Project Team (Group No. 8)</div>
-              <div><strong>Nagarjuna J T</strong> (1AY24CV027) — Remote Sensing, Modelling &amp; Web GIS</div>
-              <div><strong>Poornashree D P</strong> (1AY25CV413) — GIS Datasets, DEM &amp; Spatial Analysis</div>
-              <div><strong>Madhu R</strong> (1AY25CV408) — Literature Survey &amp; Documentation</div>
-              <div class="pt-1 text-slate-500"><strong>Guide:</strong> Prof. Tejas K, Assistant Professor, Civil Engineering</div>
-            </div>
-            <div class="p-4 rounded-xl bg-slate-50 border border-slate-100 space-y-1.5">
-              <div class="font-bold uppercase tracking-wider text-[10px] text-slate-400">Active Study Area Telemetry</div>
-              <div><strong>Region:</strong> <span id="repMetaRegion">--</span></div>
-              <div><strong>Centroid &amp; Area:</strong> <span id="repMetaCentroid">--</span></div>
-              <div><strong>DEM Elevation &amp; Max Slope:</strong> <span id="repMetaDem">--</span></div>
-              <div><strong>24h Rainfall &amp; Risk Score:</strong> <span id="repMetaRisk">--</span></div>
-            </div>
+          <div class="p-4 rounded-xl bg-slate-50 border border-slate-100 grid grid-cols-1 md:grid-cols-2 gap-2 text-xs">
+            <div class="md:col-span-2 font-bold uppercase tracking-wider text-[10px] text-slate-400">Active Study Area Telemetry</div>
+            <div><strong>Region:</strong> <span id="repMetaRegion">--</span></div>
+            <div><strong>Centroid &amp; Area:</strong> <span id="repMetaCentroid">--</span></div>
+            <div><strong>DEM Elevation &amp; Max Slope:</strong> <span id="repMetaDem">--</span></div>
+            <div><strong>24h Rainfall &amp; Risk Score:</strong> <span id="repMetaRisk">--</span></div>
           </div>
 
           <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">

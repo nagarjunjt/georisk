@@ -90,28 +90,29 @@ def fetch_live_weather(lat, lng):
 
 
 def geocode_nominatim(query):
-    """Search OpenStreetMap Nominatim for a study area, with preset fallback if offline."""
+    """Search OpenStreetMap Nominatim for any place globally, with preset fallback if offline."""
     q = (query or "").strip()
     if not q:
         return {"results": [], "live": True, "fallbackPresets": []}
 
+    q_low = q.lower()
+    preset_matches = [
+        {"id": p["id"], "name": p["name"], "region": p["region"]}
+        for p in STUDY_AREA_PRESETS
+        if q_low in p["name"].lower() or q_low in p["region"].lower()
+    ]
+
     encoded = urllib.parse.quote(q)
     url = (
         f"https://nominatim.openstreetmap.org/search"
-        f"?q={encoded}&format=jsonv2&polygon_geojson=1&polygon_threshold=0.005&limit=5"
+        f"?q={encoded}&format=jsonv2&polygon_geojson=1&polygon_threshold=0.005&limit=8"
     )
     try:
         results = _fetch_json(url, timeout=8.0)
-        return {"results": results if isinstance(results, list) else [], "live": True, "fallbackPresets": []}
+        return {
+            "results": results if isinstance(results, list) else [],
+            "live": True,
+            "fallbackPresets": preset_matches,
+        }
     except Exception:
-        q_low = q.lower()
-        matches = [
-            {
-                "id": p["id"],
-                "name": p["name"],
-                "region": p["region"],
-            }
-            for p in STUDY_AREA_PRESETS
-            if q_low in p["name"].lower() or q_low in p["region"].lower()
-        ]
-        return {"results": [], "live": False, "fallbackPresets": matches}
+        return {"results": [], "live": False, "fallbackPresets": preset_matches}

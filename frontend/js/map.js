@@ -53,7 +53,7 @@ export function initMaps() {
     mapGroups[k] = {
       boundary: L.layerGroup().addTo(m),
       zones: L.layerGroup().addTo(m),
-      demPoints: L.layerGroup(),
+      demPoints: L.layerGroup().addTo(m),
       hotspots: L.layerGroup().addTo(m),
     };
   });
@@ -140,34 +140,35 @@ export function renderMapLayers() {
       },
     }).addTo(g.boundary);
 
-    // 2. 5x5 Susceptibility Grid Cells
+    // 2. 8x8 Susceptibility Grid Cells
     const peakCellId = state.computed?.peakRiskPosition?.cellId || null;
     (state.studyArea.demGrid || [])
       .filter((c) => c.inside)
       .forEach((cell) => {
         const cellId = `R${cell.row + 1}·C${cell.col + 1}`;
         const isPeak = cellId === peakCellId;
+        const zoneTag = cell.isWater ? 'Water (Low)' : cell.isFlat ? 'Flat (Low)' : cell.riskClass;
         const rect = L.rectangle(cell.bounds, {
-          color: isPeak ? '#0f172a' : cell.color,
-          weight: isPeak ? 3 : 1.2,
+          color: isPeak ? '#0f172a' : cell.isWater ? '#0ea5e9' : cell.color,
+          weight: isPeak ? 3 : 1.1,
           dashArray: isPeak ? '5 3' : null,
-          fillColor: cell.color,
-          fillOpacity: state.layers.zoneOpacity,
+          fillColor: cell.isWater ? '#38bdf8' : cell.color,
+          fillOpacity: cell.isWater ? Math.min(0.45, state.layers.zoneOpacity) : state.layers.zoneOpacity,
         });
         rect._cellId = cellId;
         rect.bindPopup(`
           <div style="min-width:210px">
             <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:4px;">
               <span style="font-size:10px;font-weight:700;color:#64748b;text-transform:uppercase;">${isPeak ? 'PEAK RISK · ' : ''}Grid Cell ${cellId}</span>
-              <span style="font-size:10px;font-weight:800;color:#fff;background:${cell.color};padding:2px 8px;border-radius:999px;">${escapeHtml(cell.riskClass)}</span>
+              <span style="font-size:10px;font-weight:800;color:#fff;background:${cell.color};padding:2px 8px;border-radius:999px;">${escapeHtml(zoneTag)}</span>
             </div>
             <div style="font-size:13px;font-weight:800;color:#0f172a;margin-bottom:6px;">Weighted LSI: ${cell.lsi} / 5.00</div>
             <div style="font-size:11px;color:#475569;line-height:1.65;">
               <div><strong>DEM Elevation:</strong> ${cell.elev} m ASL</div>
-              <div><strong>Terrain Slope:</strong> ${cell.slope}°</div>
+              <div><strong>Terrain Slope:</strong> ${cell.slope}° ${cell.slope <= 30 ? '(≤30° → Low)' : '(>30° Steep)'}</div>
               <div><strong>Soil (${state.computed?.soilMode === 'manual' ? 'Manual' : 'Auto'}):</strong> ${escapeHtml(state.computed?.soilLabel || 'Laterite')}</div>
               <div><strong>Factor of Safety:</strong> ${cell.factorOfSafety ?? '--'} (${escapeHtml(cell.fsStatus || 'N/A')})</div>
-              <div><strong>Tipping Rain:</strong> ${cell.tippingRainMm !== null && cell.tippingRainMm !== undefined ? `${cell.tippingRainMm} mm` : '>250 mm'}</div>
+              <div><strong>Tipping Rain:</strong> ${cell.tippingRainMm !== null && cell.tippingRainMm !== undefined ? `${cell.tippingRainMm} mm` : '>250 mm / Low'}</div>
               <div><strong>Position:</strong> ${cell.lat.toFixed(4)}°N, ${cell.lng.toFixed(4)}°E</div>
             </div>
           </div>
@@ -182,25 +183,29 @@ export function renderMapLayers() {
         radius: 9,
         color: '#ffffff',
         weight: 2.5,
-        fillColor: '#dc2626',
+        fillColor: peak.color || '#dc2626',
         fillOpacity: 0.95,
       })
-        .bindTooltip(`Peak Risk Zone: ${peak.cellId} (LSI ${peak.lsi})`, { permanent: false, direction: 'top' })
+        .bindTooltip(`Peak Risk Zone: ${peak.cellId} (${peak.riskClass}, LSI ${peak.lsi})`, { permanent: false, direction: 'top' })
         .addTo(g.zones);
     }
 
-    // 3. DEM Sample Nodes
-    (state.studyArea.demGrid || []).forEach((cell) => {
-      L.circleMarker([cell.lat, cell.lng], {
-        radius: 4,
-        color: '#0f172a',
-        weight: 1.5,
-        fillColor: '#38bdf8',
-        fillOpacity: 0.9,
-      })
-        .bindTooltip(`DEM: ${cell.elev} m | Slope: ${cell.slope}°`)
-        .addTo(g.demPoints);
-    });
+    // 3. Multi-Point Terrain & Susceptibility Sample Nodes
+    (state.studyArea.demGrid || [])
+      .filter((cell) => cell.inside !== false)
+      .forEach((cell) => {
+        const ptColor = cell.isWater ? '#0ea5e9' : cell.color || '#84cc16';
+        const ptTag = cell.isWater ? 'Water (Low)' : cell.isFlat ? 'Flat (Low)' : cell.riskClass;
+        L.circleMarker([cell.lat, cell.lng], {
+          radius: cell.slope > 30 && !cell.isWater ? 4.8 : 3.6,
+          color: '#0f172a',
+          weight: 1.2,
+          fillColor: ptColor,
+          fillOpacity: 0.92,
+        })
+          .bindTooltip(`R${cell.row + 1}·C${cell.col + 1} | ${ptTag} | Slope ${cell.slope}° | Elev ${cell.elev} m | LSI ${cell.lsi}`)
+          .addTo(g.demPoints);
+      });
 
     // 4. Hotspot / Inventory Markers
     (state.inventory || []).forEach((pt) => {

@@ -3,6 +3,7 @@
 import { isStaticMode } from './api.js';
 import { renderAllCharts } from './charts.js';
 import { fitMapsToStudyArea, invalidateAllMaps, renderMapLayers } from './map.js';
+import { render3DTerrain } from './terrain3d.js';
 import {
   FACTOR_META,
   PAGE_META,
@@ -64,6 +65,8 @@ export function switchView(viewId) {
   setTimeout(() => {
     if (viewId === 'dashboard' || viewId === 'risk-map') {
       invalidateAllMaps(true);
+    } else if (viewId === 'terrain-3d') {
+      render3DTerrain();
     }
   }, 120);
 }
@@ -164,7 +167,7 @@ export function renderHeaderAndBanner() {
   if (!state.studyArea) return;
   const rain = getActiveRainData();
   const score = state.computed.compositeScore;
-  const isAlert = rain.current24h >= state.thresholds.rainMm || score >= state.thresholds.riskScore;
+  const isAlert = state.computed.overallRisk === 'HIGH' || state.computed.overallRisk === 'CRITICAL';
 
   document.getElementById('headerStudyAreaName').textContent = state.studyArea.name;
   document.getElementById('headerStudyAreaSource').textContent = state.studyArea.source;
@@ -174,13 +177,42 @@ export function renderHeaderAndBanner() {
   document.getElementById('statusBackendBadge').textContent = isStaticMode() ? 'Browser Store' : 'SQLite Ready';
   document.getElementById('statusDemBadge').textContent = state.allowExternalNetwork && state.studyArea.demLive ? '90m Live' : 'Offline DEM';
   document.getElementById('statusDemBadge').className = 'font-semibold text-emerald-300';
-  document.getElementById('statusWeatherBadge').textContent = `${rain.current24h} mm (User)`;
+  const isAutoRain = state.weatherMode === 'live' || state.weatherMode === 'auto';
+  document.getElementById('statusWeatherBadge').textContent = `${rain.current24h} mm (${isAutoRain ? 'Auto' : 'Manual'})`;
   document.getElementById('statusWeatherBadge').className = 'font-semibold text-emerald-300';
   const geoBadge = document.getElementById('statusGeoBadge');
-  if (geoBadge) geoBadge.textContent = state.allowExternalNetwork ? 'Nominatim' : 'Offline Presets';
+  if (geoBadge) geoBadge.textContent = state.allowExternalNetwork ? 'Nominatim Global' : 'Offline Presets';
 
   const headerRainBadge = document.getElementById('headerManualRainBadge');
-  if (headerRainBadge) headerRainBadge.textContent = `${rain.current24h} mm / 24h`;
+  if (headerRainBadge) headerRainBadge.textContent = `${rain.current24h} mm / 24h (${isAutoRain ? 'Auto' : 'Manual'})`;
+
+  const applyModeToggleStyles = (manualBtn, autoBtn, activeCls, idleCls) => {
+    if (!manualBtn || !autoBtn) return;
+    manualBtn.className = isAutoRain ? idleCls : activeCls;
+    autoBtn.className = isAutoRain ? activeCls : idleCls;
+  };
+  applyModeToggleStyles(
+    document.getElementById('btnRainManual'),
+    document.getElementById('btnRainAuto'),
+    'px-2.5 py-1 rounded-md bg-emerald-600 text-white transition',
+    'px-2.5 py-1 rounded-md text-slate-600 hover:text-slate-900 transition'
+  );
+  applyModeToggleStyles(
+    document.getElementById('hdrRainManual'),
+    document.getElementById('hdrRainAuto'),
+    'px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all flex items-center gap-1.5 bg-emerald-600 text-white',
+    'px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all flex items-center gap-1.5 text-slate-600 hover:bg-slate-100'
+  );
+  const manualForm = document.getElementById('manualRainForm');
+  const autoBox = document.getElementById('autoRainBox');
+  if (manualForm && autoBox) {
+    manualForm.classList.toggle('hidden', isAutoRain);
+    autoBox.classList.toggle('hidden', !isAutoRain);
+  }
+  const autoSummary = document.getElementById('autoRainSummary');
+  if (autoSummary) {
+    autoSummary.innerHTML = `Live Open-Meteo: <strong>${rain.current24h} mm / 24h</strong> · Soil Moisture <strong>${rain.soilMoisturePct}%</strong> · Temp <strong>${rain.tempC ?? 22}°C</strong>`;
+  }
 
   const pill = document.getElementById('headerWarningPill');
   const pillTxt = document.getElementById('headerWarningText');
@@ -253,7 +285,7 @@ export function renderDashboardCards() {
   document.getElementById('kpiRainfall').className = `text-2xl sm:text-3xl font-extrabold tracking-tight ${
     rain.current24h >= state.thresholds.rainMm ? 'text-orange-500' : 'text-teal-600'
   }`;
-  document.getElementById('kpiRainfallSub').textContent = `User-Fed Rainfall · Soil ${rain.soilMoisturePct}%`;
+  document.getElementById('kpiRainfallSub').textContent = `${state.weatherMode === 'live' ? 'Auto Open-Meteo' : 'Manual Feed'} · Soil ${rain.soilMoisturePct}%`;
   document.getElementById('kpiMaxSlope').textContent = `${dem.maxSlope}°`;
   document.getElementById('kpiElevRange').textContent = `DEM: ${dem.minElev.toLocaleString()}m – ${dem.maxElev.toLocaleString()}m`;
 
@@ -417,12 +449,14 @@ export function renderStudyAreaStats() {
   document.getElementById('saStatBbox').textContent = `${b.minLat.toFixed(3)}, ${b.minLng.toFixed(3)} → ${b.maxLat.toFixed(3)}, ${b.maxLng.toFixed(3)}`;
   document.getElementById('saStatElev').textContent = `${d.minElev.toLocaleString()} / ${d.meanElev.toLocaleString()} / ${d.maxElev.toLocaleString()} m`;
   document.getElementById('saStatSlope').textContent = `${d.meanSlope}° / ${d.maxSlope}°`;
-  document.getElementById('saStatCells').textContent = `${activeCount} Active Cells (5×5 Grid)`;
+  const gridSide = Math.max(1, Math.round(Math.sqrt((sa.demGrid || []).length || 64)));
+  document.getElementById('saStatCells').textContent = `${activeCount} Active Cells (${gridSide}×${gridSide} Grid)`;
   document.getElementById('saStatDemMode').textContent = state.allowExternalNetwork && sa.demLive ? 'Copernicus 90m Live' : 'Offline DEM Grid';
 
   const rain = getActiveRainData();
   document.getElementById('anRain24h').textContent = `${rain.current24h} mm`;
-  document.getElementById('anRainMode').textContent = `User-Fed Rainfall (${rain.current24h} mm)`;
+  document.getElementById('anRainMode').textContent =
+    state.weatherMode === 'live' ? `Auto Rainfall (Open-Meteo · ${rain.current24h} mm)` : `Manual Rainfall (${rain.current24h} mm)`;
   document.getElementById('anSoilMoisture').textContent = `${rain.soilMoisturePct}%`;
   document.getElementById('anRelief').textContent = `${(d.maxElev - d.minElev).toLocaleString()} m`;
   document.getElementById('anElevMinMax').textContent = `${d.minElev.toLocaleString()} m – ${d.maxElev.toLocaleString()} m ASL`;
@@ -646,6 +680,9 @@ export function updateAllUI(fitMap = false) {
   renderStudyAreaStats();
   renderMapLayers();
   if (fitMap) fitMapsToStudyArea();
+  const t3dLabel = document.getElementById('terrain3dAreaLabel');
+  if (t3dLabel && state.studyArea) t3dLabel.textContent = state.studyArea.name;
+  if (state.activeView === 'terrain-3d') render3DTerrain();
   renderAhpPanel();
   renderInventoryTable();
   renderReportsView();

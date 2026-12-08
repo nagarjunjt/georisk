@@ -10,7 +10,7 @@ from pathlib import Path
 
 from backend.config import DEFAULT_WEIGHTS
 from backend.db import GeoRiskDatabase
-from backend.gis_engine import compute_ahp_consistency_ratio, compute_polygon_area_km2
+from backend.gis_engine import compute_ahp_consistency_ratio, compute_polygon_area_km2, compute_susceptibility
 from backend.presets import create_circle_geojson
 from backend.server import GeoRiskService, make_handler
 
@@ -59,7 +59,7 @@ class GeoRiskBackendTestCase(unittest.TestCase):
         status, _, boot = self._request("GET", "/api/bootstrap")
         self.assertEqual(status, 200)
         self.assertEqual(boot["studyArea"]["id"], "kodagu")
-        self.assertEqual(len(boot["studyArea"]["demGrid"]), 25)
+        self.assertEqual(len(boot["studyArea"]["demGrid"]), 64)
         self.assertEqual(len(boot["inventory"]), 12)
         self.assertEqual(len(boot["presets"]), 8)
 
@@ -76,7 +76,8 @@ class GeoRiskBackendTestCase(unittest.TestCase):
         )
         self.assertEqual(status, 200)
         custom_id = custom["studyArea"]["id"]
-        self.assertEqual(len(custom["inventory"]), 6)
+        self.assertGreaterEqual(len(custom["inventory"]), 1)
+        self.assertLessEqual(len(custom["inventory"]), 12)
 
         # Reactivate Kodagu and delete custom area
         status, _, reactivated = self._request("POST", "/api/study-areas/kodagu/activate")
@@ -239,6 +240,53 @@ class GeoRiskBackendTestCase(unittest.TestCase):
         self.assertEqual(status, 201)
         self.assertEqual(created["item"]["slope"], 35)
         self.assertEqual(created["item"]["rain"], 95)
+
+    def test_slope_30_flat_and_water_low_only_rules(self):
+        # 1. Steep (>30 deg) vs <=30 deg vs flat vs water cells
+        cells = [
+            {"id": 0, "row": 0, "col": 0, "lat": 12.40, "lng": 75.70, "elev": 1200, "slope": 38.0, "convergence": 40.0, "inside": True, "bounds": [[12.3, 75.6], [12.4, 75.7]]},
+            {"id": 1, "row": 0, "col": 1, "lat": 12.40, "lng": 75.80, "elev": 900, "slope": 28.5, "convergence": 20.0, "inside": True, "bounds": [[12.3, 75.7], [12.4, 75.8]]},
+            {"id": 2, "row": 1, "col": 0, "lat": 12.50, "lng": 75.70, "elev": 600, "slope": 2.5, "convergence": 0.0, "inside": True, "bounds": [[12.4, 75.6], [12.5, 75.7]]},
+            {"id": 3, "row": 1, "col": 1, "lat": 12.50, "lng": 75.80, "elev": 0, "slope": 1.0, "convergence": 15.0, "inside": True, "bounds": [[12.4, 75.7], [12.5, 75.8]]},
+        ]
+        dem_stats = {"minElev": 0, "maxElev": 1200, "meanElev": 675, "meanSlope": 17.5, "maxSlope": 38.0}
+        updated, computed = compute_susceptibility(
+            cells,
+            dem_stats,
+            100,
+            {"current24h": 130.0, "soilMoisturePct": 58.0},
+            "manual",
+            DEFAULT_WEIGHTS,
+            {"rainMm": 65.0, "riskScore": 0.70},
+            manual_rain={"current24h": 130.0, "soilMoisturePct": 58.0, "soilType": "auto"},
+            study_area_name="Test Slope & Water Region",
+        )
+        self.assertIn(updated[0]["riskClass"], ("High", "Very High"))  # slope 38 > 30
+        self.assertEqual(updated[1]["riskClass"], "Low")               # slope 28.5 <= 30
+        self.assertEqual(updated[2]["riskClass"], "Low")               # flat slope 2.5
+        self.assertTrue(updated[2]["isFlat"])
+        self.assertEqual(updated[3]["riskClass"], "Low")               # water elev 0
+        self.assertTrue(updated[3]["isWater"])
+        self.assertEqual(computed["peakRiskPosition"]["cellId"], "R1·C1")
+
+        # 2. All-flat / all-water study area must report overallRisk == 'LOW'
+        flat_cells = [
+            {"id": 0, "row": 0, "col": 0, "lat": 19.70, "lng": 85.30, "elev": 1, "slope": 1.2, "convergence": 12.0, "inside": True, "bounds": [[19.6, 85.2], [19.7, 85.3]]},
+            {"id": 1, "row": 0, "col": 1, "lat": 19.70, "lng": 85.40, "elev": 4, "slope": 3.5, "convergence": 2.0, "inside": True, "bounds": [[19.6, 85.3], [19.7, 85.4]]},
+        ]
+        _, flat_comp = compute_susceptibility(
+            flat_cells,
+            {"minElev": 1, "maxElev": 4, "meanElev": 2, "meanSlope": 2.4, "maxSlope": 3.5},
+            50,
+            {"current24h": 120.0, "soilMoisturePct": 50.0},
+            "manual",
+            DEFAULT_WEIGHTS,
+            {"rainMm": 65.0, "riskScore": 0.70},
+            manual_rain={"current24h": 120.0, "soilMoisturePct": 50.0, "soilType": "auto"},
+            study_area_name="Chilika Lake",
+        )
+        self.assertEqual(flat_comp["overallRisk"], "LOW")
+        self.assertEqual(flat_comp["highRiskPct"], 0.0)
 
 
 if __name__ == "__main__":

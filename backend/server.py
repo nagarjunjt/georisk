@@ -59,6 +59,7 @@ class GeoRiskService:
             cfg.get("manualRain"),
             preset_id=area.get("presetId"),
             centroid=area.get("centroid"),
+            study_area_name=area.get("name", ""),
         )
         area["demGrid"] = updated_grid
         return area, inventory, computed
@@ -95,6 +96,31 @@ class GeoRiskService:
             self.db.ensure_seeded()
             cfg = self.db.get_config()
             area = self.db.get_study_area(cfg["activeStudyAreaId"])
+
+        # Upgrade legacy 5x5 grids to 8x8 offline on startup so multi-point & 3D views have full density
+        if area and len(area.get("demGrid") or []) < 64 and not area.get("demLive"):
+            preset = PRESET_BY_ID.get(area.get("presetId"))
+            base_elev = preset["baseElev"] if preset else 750
+            relief_scale = preset["reliefScale"] if preset else 650
+            cells, _, _, d_lat, d_lng = build_grid_cells(area["geojson"], area["bbox"])
+            elevs = synthetic_elevations(cells, base_elev, relief_scale)
+            cells, dem_stats = populate_dem_slopes(cells, elevs, area["centroid"], d_lat, d_lng)
+            area = self.db.save_study_area(
+                area_id=area["id"],
+                name=area["name"],
+                source=area["source"],
+                preset_id=area.get("presetId"),
+                geojson=area["geojson"],
+                bbox=area["bbox"],
+                centroid=area["centroid"],
+                area_km2=area["areaKm2"],
+                dem_live=False,
+                weather_live=area.get("weatherLive", False),
+                dem_grid=cells,
+                dem_stats=dem_stats,
+                live_weather=area["liveWeather"],
+                set_active=True,
+            )
 
         area, inventory, computed = self._compute_for_area(area, cfg)
         presets_summary = [
@@ -190,6 +216,7 @@ class GeoRiskService:
             cfg.get("manualRain"),
             preset_id=preset_id,
             centroid=centroid,
+            study_area_name=name,
         )
 
         hotspots = preset_hotspots
@@ -312,11 +339,33 @@ class GeoRiskService:
         return self._recompute_active_and_log(cfg)
 
     def set_weather_mode(self, mode):
+        if mode == "auto":
+            mode = "live"
         if mode not in ("manual", "demo", "live"):
-            raise ValueError("weatherMode must be 'manual', 'demo', or 'live'.")
+            raise ValueError("weatherMode must be 'manual', 'auto', 'demo', or 'live'.")
         if mode == "live" and not self.allow_external_network:
             mode = "manual"
         cfg = self.db.update_config(weather_mode=mode)
+        if mode == "live" and self.allow_external_network:
+            area = self.db.get_study_area(cfg["activeStudyAreaId"])
+            if area:
+                live_weather, weather_live = fetch_live_weather(area["centroid"][0], area["centroid"][1])
+                self.db.save_study_area(
+                    area_id=area["id"],
+                    name=area["name"],
+                    source=area["source"],
+                    preset_id=area.get("presetId"),
+                    geojson=area["geojson"],
+                    bbox=area["bbox"],
+                    centroid=area["centroid"],
+                    area_km2=area["areaKm2"],
+                    dem_live=area.get("demLive", False),
+                    weather_live=weather_live,
+                    dem_grid=area["demGrid"],
+                    dem_stats=area["demStats"],
+                    live_weather=live_weather,
+                    set_active=True,
+                )
         return self._recompute_active_and_log(cfg)
 
 
@@ -606,11 +655,11 @@ def make_handler(service: GeoRiskService, frontend_dir: Path = FRONTEND_DIR):
     return GeoRiskHandler
 
 
-def run_server(host=DEFAULT_HOST, port=DEFAULT_PORT, allow_external_network=False):
+def run_server(host=DEFAULT_HOST, port=DEFAULT_PORT, allow_external_network=True):
     db = GeoRiskDatabase()
     service = GeoRiskService(db=db, allow_external_network=allow_external_network)
     server = ThreadingHTTPServer((host, port), make_handler(service))
-    mode_tag = "Online Feeds" if allow_external_network else "Offline / User-Fed Rainfall"
+    mode_tag = "Global Search + Manual/Auto Rainfall" if allow_external_network else "Offline Only"
     print(f"GeoRisk Full-Stack Server ({mode_tag}) listening at http://{host}:{port}")
     try:
         server.serve_forever()

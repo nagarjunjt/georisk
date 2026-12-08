@@ -318,7 +318,7 @@ function isPointInGeoJson(lat, lng, geojson) {
   return false;
 }
 
-function buildGridCells(geojson, bbox, gridSize = 5) {
+function buildGridCells(geojson, bbox, gridSize = 8) {
   const n = gridSize;
   const dLat = (bbox.maxLat - bbox.minLat) / n;
   const dLng = (bbox.maxLng - bbox.minLng) / n;
@@ -354,19 +354,19 @@ function buildGridCells(geojson, bbox, gridSize = 5) {
 
 function syntheticElevations(cells, baseElev = 750, reliefScale = 650) {
   return cells.map((cell) => {
-    const wave = Math.sin(cell.lat * 18 + cell.row * 0.9) * Math.cos(cell.lng * 18 + cell.col * 0.8);
-    const ridge = Math.sin((cell.row + cell.col) * 0.75) * 0.5 + 0.5;
-    return Math.max(25, Math.round(baseElev + wave * (reliefScale * 0.45) + ridge * (reliefScale * 0.55)));
+    const wave = Math.sin(cell.lat * 22 + cell.row * 0.85) * Math.cos(cell.lng * 22 + cell.col * 0.75);
+    const ridge = Math.sin((cell.row + cell.col) * 0.65) * 0.5 + 0.5;
+    return Math.max(0, Math.round(baseElev + wave * (reliefScale * 0.48) + ridge * (reliefScale * 0.52)));
   });
 }
 
-function populateDemSlopes(cells, elevations, centroid, dLat, dLng, gridSize = 5) {
-  const n = gridSize;
-  const dxMeters = Math.max(500, dLng * 111320 * Math.cos((centroid[0] * Math.PI) / 180));
-  const dyMeters = Math.max(500, dLat * 110540);
+function populateDemSlopes(cells, elevations, centroid, dLat, dLng, gridSize = null) {
+  const n = gridSize || Math.max(1, Math.round(Math.sqrt(cells.length)));
+  const dxMeters = Math.max(300, dLng * 111320 * Math.cos((centroid[0] * Math.PI) / 180));
+  const dyMeters = Math.max(300, dLat * 110540);
   const elevAt = (r, c) => elevations[Math.max(0, Math.min(n - 1, r)) * n + Math.max(0, Math.min(n - 1, c))];
   const spacingKm = Math.hypot(dxMeters, dyMeters) / 1000;
-  const microSlopeGain = Math.max(1.2, Math.min(11.0, Math.sqrt(spacingKm) * 2.65));
+  const microSlopeGain = Math.max(1.4, Math.min(12.5, Math.sqrt(spacingKm) * 3.15));
 
   cells.forEach((cell, idx) => {
     const { row: r, col: c } = cell;
@@ -377,7 +377,7 @@ function populateDemSlopes(cells, elevations, centroid, dLat, dLng, gridSize = 5
     const dzdy = (elevAt(r + 1, c) - elevAt(r - 1, c)) / dySpan;
     const macroGrad = Math.hypot(dzdx, dzdy);
     cell.elev = Math.round(z);
-    cell.slope = Number(Math.min(48.5, Math.max(1.5, (Math.atan(macroGrad * microSlopeGain) * 180) / Math.PI)).toFixed(1));
+    cell.slope = Number(Math.min(48.5, Math.max(0.5, (Math.atan(macroGrad * microSlopeGain) * 180) / Math.PI)).toFixed(1));
     const nMean = (elevAt(r - 1, c) + elevAt(r + 1, c) + elevAt(r, c - 1) + elevAt(r, c + 1)) / 4;
     cell.convergence = Number((nMean - z).toFixed(2));
   });
@@ -451,7 +451,19 @@ function computeFactorOfSafety(slopeDeg, current24hRain, soilType) {
   return { fs, status: fs < 1.0 ? 'Unstable' : fs < 1.35 ? 'Marginal' : 'Stable' };
 }
 
-function computeTippingRainMm(cell, minElev, elevSpan, weights) {
+function isWaterOrFlatCell(cell, minElev = 0, studyAreaName = '') {
+  const elev = Number(cell.elev ?? 0);
+  const slope = Number(cell.slope ?? 0);
+  const conv = Number(cell.convergence ?? 0);
+  const nameLow = (studyAreaName || '').toLowerCase();
+  const waterNamed = ['lake', 'reservoir', 'ocean', 'sea', 'lagoon', 'river', 'bay', 'dam'].some((t) => nameLow.includes(t));
+  const isWater = elev <= 2 || (slope <= 1.8 && conv >= 10 && elev <= minElev + 15) || (waterNamed && slope < 5);
+  const isFlat = slope < 5.0;
+  return { isWater, isFlat };
+}
+
+function computeTippingRainMm(cell, minElev, elevSpan, weights, isWater = false, isFlat = false) {
+  if (isWater || isFlat || Number(cell.slope || 0) <= 30) return null;
   for (let mm = 0; mm <= 250; mm += 5) {
     const estSoil = Math.min(85, Math.max(15, 20 + mm * 0.28));
     const { lsi } = scoreCellFactors(cell, minElev, elevSpan, mm, estSoil, weights);
@@ -487,15 +499,21 @@ function computeSusceptibility(area, cfg, inventory) {
   const active = demGrid.filter((c) => c.inside !== false);
 
   demGrid.forEach((cell) => {
-    const { factors, lsi } = scoreCellFactors(cell, minElev, elevSpan, rain.current24h, rain.soilMoisturePct, cfg.weights);
-    const { fs, status } = computeFactorOfSafety(cell.slope, rain.current24h, soilType);
+    const { factors, lsi: rawLsi } = scoreCellFactors(cell, minElev, elevSpan, rain.current24h, rain.soilMoisturePct, cfg.weights);
+    const { isWater, isFlat } = isWaterOrFlatCell(cell, minElev, area.name);
+    const lowOnly = isWater || isFlat || Number(cell.slope) <= 30.0;
+    const lsi = lowOnly ? Number(Math.min(2.45, Math.max(1.95, rawLsi * 0.68)).toFixed(2)) : rawLsi;
+    const riskClass = lowOnly ? 'Low' : classifyLsi(lsi);
+    const fsRes = computeFactorOfSafety(cell.slope, rain.current24h, soilType);
     cell.factors = factors;
     cell.lsi = lsi;
-    cell.riskClass = classifyLsi(lsi);
-    cell.color = RISK_COLORS[cell.riskClass];
-    cell.factorOfSafety = fs;
-    cell.fsStatus = status;
-    cell.tippingRainMm = computeTippingRainMm(cell, minElev, elevSpan, cfg.weights);
+    cell.riskClass = riskClass;
+    cell.color = RISK_COLORS[riskClass];
+    cell.isWater = isWater;
+    cell.isFlat = isFlat;
+    cell.factorOfSafety = isWater || isFlat ? Math.max(1.55, fsRes.fs) : fsRes.fs;
+    cell.fsStatus = isWater || isFlat ? 'Stable' : fsRes.status;
+    cell.tippingRainMm = computeTippingRainMm(cell, minElev, elevSpan, cfg.weights, isWater, isFlat);
     if (cell.inside !== false) {
       counts[cell.riskClass] += 1;
       FACTOR_KEYS.forEach((k) => { factorSums[k] += factors[k]; });
@@ -506,14 +524,19 @@ function computeSusceptibility(area, cfg, inventory) {
   const meanLsi = active.reduce((s, c) => s + c.lsi, 0) / nActive;
   const maxLsi = Math.max(...active.map((c) => c.lsi));
   const compositeScore = Number(Math.max(0.1, Math.min(0.98, ((meanLsi * 0.52 + maxLsi * 0.48) - 1) / 4)).toFixed(2));
-  const highRiskPct = Number((((counts.High + counts['Very High']) / nActive) * 100).toFixed(1));
+  const highCount = counts.High + counts['Very High'];
+  const highRiskPct = Number(((highCount / nActive) * 100).toFixed(1));
   const areaByClass = Object.fromEntries(Object.entries(counts).map(([cls, cnt]) => [cls, Math.round((cnt / nActive) * area.areaKm2)]));
   const factorAvgPct = Object.fromEntries(FACTOR_KEYS.map((k) => [k, Math.round(((factorSums[k] / nActive) / 5) * 100)]));
 
   let overallRisk = 'LOW';
-  if (compositeScore >= 0.80 || rain.current24h >= 115) overallRisk = 'CRITICAL';
-  else if (compositeScore >= cfg.thresholds.riskScore || rain.current24h >= cfg.thresholds.rainMm) overallRisk = 'HIGH';
-  else if (compositeScore >= 0.45) overallRisk = 'MODERATE';
+  if (highCount > 0) {
+    if (compositeScore >= 0.80 || rain.current24h >= 115) overallRisk = 'CRITICAL';
+    else if (compositeScore >= cfg.thresholds.riskScore || rain.current24h >= cfg.thresholds.rainMm) overallRisk = 'HIGH';
+    else if (compositeScore >= 0.45) overallRisk = 'MODERATE';
+  } else if (counts.Moderate > 0 && compositeScore >= 0.45) {
+    overallRisk = 'MODERATE';
+  }
 
   let hitRatePct = 82.4;
   let rocAuc = 0.84;
@@ -547,6 +570,8 @@ function computeSusceptibility(area, cfg, inventory) {
       factorOfSafety: c.factorOfSafety,
       fsStatus: c.fsStatus,
       tippingRainMm: c.tippingRainMm,
+      isWater: Boolean(c.isWater),
+      isFlat: Boolean(c.isFlat),
       bounds: c.bounds,
     }));
 
@@ -729,14 +754,23 @@ export const staticEngine = {
 
   bootstrap: async () => {
     const store = loadStore();
-    const area = store.areas[store.config.activeStudyAreaId] || store.areas.kodagu;
+    let area = store.areas[store.config.activeStudyAreaId] || store.areas.kodagu;
+    if (area && (area.demGrid || []).length < 64 && !area.demLive) {
+      const preset = area.presetId ? PRESET_BY_ID[area.presetId] : null;
+      const { cells, dLat, dLng } = buildGridCells(area.geojson, area.bbox);
+      const elevs = syntheticElevations(cells, preset ? preset.baseElev : 750, preset ? preset.reliefScale : 650);
+      const { demStats } = populateDemSlopes(cells, elevs, area.centroid, dLat, dLng);
+      area = { ...area, demGrid: cells, demStats };
+      store.areas[area.id] = area;
+      saveStore(store);
+    }
     const inv = store.inventoryByArea[area.id] || [];
     const computed = computeSusceptibility(area, store.config, inv);
     return {
       config: store.config,
       cr: computeAhpConsistencyRatio(store.config.weights),
       demoRain: DEMO_RAIN,
-      allowExternalNetwork: false,
+      allowExternalNetwork: true,
       presets: STUDY_AREA_PRESETS.map((p) => ({ id: p.id, name: p.name, shortLabel: p.shortLabel, region: p.region })),
       studyArea: area,
       inventory: inv,
@@ -748,12 +782,22 @@ export const staticEngine = {
   },
 
   geocode: async (query) => {
-    const qLow = (query || '').trim().toLowerCase();
-    const matches = !qLow
+    const q = (query || '').trim();
+    const qLow = q.toLowerCase();
+    const fallbackPresets = !qLow
       ? []
       : STUDY_AREA_PRESETS.filter((p) => p.name.toLowerCase().includes(qLow) || p.region.toLowerCase().includes(qLow))
           .map((p) => ({ id: p.id, name: p.name, region: p.region }));
-    return { results: [], live: false, fallbackPresets: matches };
+    if (!q) return { results: [], live: true, fallbackPresets: [] };
+    try {
+      const url = `https://nominatim.openstreetmap.org/search?q=${encodeURIComponent(q)}&format=jsonv2&polygon_geojson=1&polygon_threshold=0.005&limit=8`;
+      const res = await fetch(url, { headers: { Accept: 'application/json' } });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const results = await res.json();
+      return { results: Array.isArray(results) ? results : [], live: true, fallbackPresets };
+    } catch {
+      return { results: [], live: false, fallbackPresets };
+    }
   },
 
   analyzeStudyArea: async (payload) => {
@@ -772,8 +816,57 @@ export const staticEngine = {
     const spatial = computeBboxAndCentroid(geom);
     const areaKm2 = computePolygonAreaKm2(geom);
     const { cells, dLat, dLng } = buildGridCells(geom, spatial.bbox);
-    const elevs = syntheticElevations(cells, preset ? preset.baseElev : 750, preset ? preset.reliefScale : 650);
+
+    let elevs = null;
+    let demLive = false;
+    try {
+      const lats = cells.map((c) => Number(c.lat.toFixed(5))).join(',');
+      const lngs = cells.map((c) => Number(c.lng.toFixed(5))).join(',');
+      const demRes = await fetch(`https://api.open-meteo.com/v1/elevation?latitude=${lats}&longitude=${lngs}`);
+      if (demRes.ok) {
+        const dJson = await demRes.json();
+        if (Array.isArray(dJson.elevation) && dJson.elevation.length === cells.length) {
+          elevs = dJson.elevation.map((v) => (typeof v === 'number' && Number.isFinite(v) ? Math.round(v) : 0));
+          demLive = true;
+        }
+      }
+    } catch { /* fallback to synthetic DEM */ }
+
+    if (!elevs) {
+      elevs = syntheticElevations(cells, preset ? preset.baseElev : 750, preset ? preset.reliefScale : 650);
+    }
     const { demStats } = populateDemSlopes(cells, elevs, spatial.centroid, dLat, dLng);
+
+    let liveWeather = { ...DEFAULT_MANUAL_RAIN };
+    let weatherLive = false;
+    try {
+      const wRes = await fetch(
+        `https://api.open-meteo.com/v1/forecast?latitude=${spatial.centroid[0].toFixed(4)}&longitude=${spatial.centroid[1].toFixed(4)}&current=precipitation,rain,temperature_2m&hourly=precipitation,soil_moisture_0_to_7cm&daily=precipitation_sum&past_days=3&forecast_days=4&timezone=auto`
+      );
+      if (wRes.ok) {
+        const d = await wRes.json();
+        const dailyTimes = d.daily?.time || [];
+        const dailySums = (d.daily?.precipitation_sum || []).map((v) => Number(Number(v || 0).toFixed(1)));
+        const todayIdx = Math.min(3, Math.max(0, dailySums.length - 1));
+        const todayRain = dailySums[todayIdx] || 0;
+        const hRain = d.hourly?.precipitation || [];
+        const hSoil = d.hourly?.soil_moisture_0_to_7cm || [];
+        const hrEnd = Math.min(hRain.length, (todayIdx + 1) * 24);
+        const hrStart = Math.max(0, hrEnd - 24);
+        const sum24 = hRain.slice(hrStart, hrEnd).reduce((s, v) => s + Number(v || 0), 0);
+        const validSoils = hSoil.slice(hrStart, hrEnd).filter((v) => typeof v === 'number' && Number.isFinite(v));
+        const latestSoil = validSoils.length ? validSoils[validSoils.length - 1] : 0.32;
+        liveWeather = {
+          current24h: Number(Math.max(todayRain, sum24).toFixed(1)),
+          soilMoisturePct: Number((latestSoil * 100).toFixed(1)),
+          tempC: Number((d.current?.temperature_2m ?? 22.0).toFixed(1)),
+          dailyLabels: dailyTimes.map((t) => t.slice(5)),
+          dailyValues: dailySums,
+        };
+        weatherLive = true;
+      }
+    } catch { /* fallback */ }
+
     const now = new Date().toISOString().slice(0, 19) + 'Z';
     const area = {
       id: areaId,
@@ -784,11 +877,11 @@ export const staticEngine = {
       bbox: spatial.bbox,
       centroid: spatial.centroid,
       areaKm2,
-      demLive: false,
-      weatherLive: false,
+      demLive,
+      weatherLive,
       demGrid: cells,
       demStats,
-      liveWeather: { ...DEFAULT_MANUAL_RAIN },
+      liveWeather,
       createdAt: store.areas[areaId]?.createdAt || now,
       updatedAt: now,
     };
@@ -799,10 +892,12 @@ export const staticEngine = {
     if (!store.inventoryByArea[areaId] || store.inventoryByArea[areaId].length === 0) {
       const tempComp = computeSusceptibility(area, store.config, []);
       const todayStr = now.slice(0, 10);
+      const steepPos = tempComp.riskPositions.filter((p) => p.slope > 30 && !p.isWater && !p.isFlat);
+      const chosenPos = (steepPos.length ? steepPos : tempComp.riskPositions).slice(0, 12);
       const hotspots = preset
         ? preset.hotspots
-        : tempComp.riskPositions.slice(0, 6).map((p, i) => ({
-            name: `${name.split(',')[0].trim() || 'Study Area'} DEM Hotspot #${i + 1}`,
+        : chosenPos.map((p, i) => ({
+            name: `${name.split(',')[0].trim() || 'Study Area'} Zone Point #${i + 1}`,
             region: `Grid ${p.cellId} (${p.elev}m)`,
             date: todayStr,
             lat: Number(p.lat.toFixed(4)),
@@ -935,7 +1030,57 @@ export const staticEngine = {
     };
   },
 
-  setWeatherMode: async () => staticEngine.saveManualRainfall(loadStore().config.manualRain),
+  setWeatherMode: async (mode) => {
+    const store = loadStore();
+    if (mode === 'manual') {
+      return staticEngine.saveManualRainfall(store.config.manualRain);
+    }
+    const area = store.areas[store.config.activeStudyAreaId];
+    if (area) {
+      try {
+        const wRes = await fetch(
+          `https://api.open-meteo.com/v1/forecast?latitude=${area.centroid[0].toFixed(4)}&longitude=${area.centroid[1].toFixed(4)}&current=precipitation,rain,temperature_2m&hourly=precipitation,soil_moisture_0_to_7cm&daily=precipitation_sum&past_days=3&forecast_days=4&timezone=auto`
+        );
+        if (wRes.ok) {
+          const d = await wRes.json();
+          const dailyTimes = d.daily?.time || [];
+          const dailySums = (d.daily?.precipitation_sum || []).map((v) => Number(Number(v || 0).toFixed(1)));
+          const todayIdx = Math.min(3, Math.max(0, dailySums.length - 1));
+          const todayRain = dailySums[todayIdx] || 0;
+          const hRain = d.hourly?.precipitation || [];
+          const hSoil = d.hourly?.soil_moisture_0_to_7cm || [];
+          const hrEnd = Math.min(hRain.length, (todayIdx + 1) * 24);
+          const hrStart = Math.max(0, hrEnd - 24);
+          const sum24 = hRain.slice(hrStart, hrEnd).reduce((s, v) => s + Number(v || 0), 0);
+          const validSoils = hSoil.slice(hrStart, hrEnd).filter((v) => typeof v === 'number' && Number.isFinite(v));
+          const latestSoil = validSoils.length ? validSoils[validSoils.length - 1] : 0.32;
+          area.liveWeather = {
+            current24h: Number(Math.max(todayRain, sum24).toFixed(1)),
+            soilMoisturePct: Number((latestSoil * 100).toFixed(1)),
+            tempC: Number((d.current?.temperature_2m ?? 22.0).toFixed(1)),
+            dailyLabels: dailyTimes.map((t) => t.slice(5)),
+            dailyValues: dailySums,
+          };
+          area.weatherLive = true;
+        }
+      } catch { /* keep cached liveWeather */ }
+    }
+    store.config.weatherMode = 'live';
+    const inv = store.inventoryByArea[area.id] || [];
+    const computed = computeSusceptibility(area, store.config, inv);
+    recordSnapshotAndAlert(store, area, computed);
+    saveStore(store);
+    return {
+      config: store.config,
+      cr: computeAhpConsistencyRatio(store.config.weights),
+      studyArea: area,
+      inventory: inv,
+      computed,
+      savedStudyAreas: listSavedAreas(store),
+      snapshots: store.snapshots.slice(0, 12),
+      alerts: store.alerts.slice(0, 12),
+    };
+  },
 
   createInventory: async (payload) => {
     const store = loadStore();

@@ -16,6 +16,13 @@ import {
 } from './map.js';
 import { DEFAULT_WEIGHTS, applyServerPayload, escapeHtml, previewLocalScenario, state } from './state.js';
 import {
+  init3DTerrainControls,
+  reset3DCamera,
+  set3DColorMode,
+  set3DExaggeration,
+  toggle3DAutoRotate,
+} from './terrain3d.js';
+import {
   closeAddObservationModal,
   closeFeedModal,
   openAddObservationModal,
@@ -81,10 +88,24 @@ async function searchNominatim(origin) {
 
   try {
     const data = await api.geocode(query);
-    if (data.live && data.results && data.results.length > 0) {
-      lastNominatimResults = data.results;
-      document.getElementById('statusGeoBadge').textContent = 'Nominatim Live';
-      drop.innerHTML = data.results
+    const liveList = data.live && Array.isArray(data.results) ? data.results : [];
+    const presetList = Array.isArray(data.fallbackPresets) ? data.fallbackPresets : [];
+    if (liveList.length > 0 || presetList.length > 0) {
+      lastNominatimResults = liveList;
+      document.getElementById('statusGeoBadge').textContent = data.live ? 'Nominatim Global' : 'Preset Fallback';
+      const presetHtml = presetList
+        .map(
+          (p) => `
+          <button onclick="selectPreset('${escapeHtml(p.id)}'); document.getElementById('${dropId}').classList.add('hidden'); closeFeedModal();" class="w-full text-left px-4 py-2.5 bg-emerald-50/50 hover:bg-emerald-100/70 transition flex items-center justify-between border-b border-slate-100">
+            <div>
+              <div class="text-xs font-bold text-slate-900">${escapeHtml(p.name)}</div>
+              <div class="text-[11px] text-slate-500">${escapeHtml(p.region)}</div>
+            </div>
+            <span class="px-2 py-0.5 rounded-md bg-emerald-600 text-white text-[10px] font-bold">Preset</span>
+          </button>`
+        )
+        .join('');
+      const liveHtml = liveList
         .map((item, idx) => {
           const hasPoly = item.geojson && (item.geojson.type === 'Polygon' || item.geojson.type === 'MultiPolygon');
           const shortTitle = item.name || item.display_name.split(',')[0];
@@ -101,26 +122,10 @@ async function searchNominatim(origin) {
           `;
         })
         .join('');
+      drop.innerHTML = presetHtml + liveHtml;
     } else if (data.live) {
-      document.getElementById('statusGeoBadge').textContent = 'Nominatim Live';
+      document.getElementById('statusGeoBadge').textContent = 'Nominatim Global';
       drop.innerHTML = `<div class="p-4 text-xs text-slate-500">No matches found for "${escapeHtml(query)}". Try adding a state or country (e.g. "Munnar, Kerala").</div>`;
-    } else if (data.fallbackPresets && data.fallbackPresets.length > 0) {
-      document.getElementById('statusGeoBadge').textContent = 'Preset Fallback';
-      drop.innerHTML =
-        `<div class="px-4 py-2 bg-amber-50 text-[11px] text-amber-800 font-semibold">Nominatim offline — showing matching built-in presets:</div>` +
-        data.fallbackPresets
-          .map(
-            (p) => `
-          <button onclick="selectPreset('${escapeHtml(p.id)}'); document.getElementById('${dropId}').classList.add('hidden'); closeFeedModal();" class="w-full text-left px-4 py-3 hover:bg-emerald-50 transition flex items-center justify-between">
-            <div>
-              <div class="text-xs font-bold text-slate-900">${escapeHtml(p.name)}</div>
-              <div class="text-[11px] text-slate-500">${escapeHtml(p.region)}</div>
-            </div>
-            <span class="px-2 py-0.5 rounded-md bg-emerald-100 text-emerald-800 text-[10px] font-bold">Preset</span>
-          </button>
-        `
-          )
-          .join('');
     } else {
       document.getElementById('statusGeoBadge').textContent = 'Offline';
       drop.innerHTML = `<div class="p-4 text-xs text-amber-700 bg-amber-50">Nominatim service unavailable. Select a Quick Preset, upload a GeoJSON, or enter Coordinates &amp; Radius instead.</div>`;
@@ -323,6 +328,26 @@ function focusManualRainfallBox() {
       el.select();
     }
   }, 150);
+}
+
+async function setRainfallFeedMode(mode) {
+  setLoadingState(true, mode === 'auto' ? 'Fetching Auto Rainfall from Open-Meteo...' : 'Switching to Manual Rainfall Feed...');
+  try {
+    const res = await api.setWeatherMode(mode === 'auto' ? 'auto' : 'manual');
+    applyServerPayload(res);
+    updateAllUI(false);
+    const activeRain = res.config.weatherMode === 'live' ? res.studyArea.liveWeather : res.config.manualRain;
+    showToast(
+      res.config.weatherMode === 'live'
+        ? `Auto Rainfall updated (${activeRain.current24h} mm / 24h · ${res.computed.overallRisk})`
+        : `Manual Rainfall mode active (${activeRain.current24h} mm / 24h)`,
+      'success'
+    );
+  } catch (err) {
+    showToast(`Could not switch rainfall mode: ${err.message}`, 'info');
+  } finally {
+    setLoadingState(false);
+  }
 }
 
 function locateRiskCell(cellId) {
@@ -539,8 +564,13 @@ Object.assign(window, {
   onSoilTypeChange,
   submitManualRainfallForm,
   quickFeedRainfall,
+  setRainfallFeedMode,
   focusManualRainfallBox,
   locateRiskCell,
+  set3DExaggeration,
+  set3DColorMode,
+  toggle3DAutoRotate,
+  reset3DCamera,
   setBasemap,
   toggleMapOverlay,
   updateZoneOpacity,
@@ -593,6 +623,7 @@ window.addEventListener('load', async () => {
       },
     });
     initMaps();
+    init3DTerrainControls();
     setupDragAndDrop();
     switchView('dashboard');
 

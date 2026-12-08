@@ -143,7 +143,7 @@ def is_point_in_geojson(lat, lng, geojson):
     return False
 
 
-def build_grid_cells(geojson, bbox, grid_size=5):
+def build_grid_cells(geojson, bbox, grid_size=8):
     """Build an N x N spatial sampling grid across the bounding box."""
     n = grid_size
     d_lat = (bbox["maxLat"] - bbox["minLat"]) / n
@@ -193,18 +193,18 @@ def synthetic_elevations(cells, base_elev=750, relief_scale=650):
     """Deterministic topographic elevation fallback when DEM API is unreachable."""
     elevs = []
     for cell in cells:
-        wave = math.sin(cell["lat"] * 18 + cell["row"] * 0.9) * math.cos(cell["lng"] * 18 + cell["col"] * 0.8)
-        ridge = math.sin((cell["row"] + cell["col"]) * 0.75) * 0.5 + 0.5
-        elev = max(25, round(base_elev + wave * (relief_scale * 0.45) + ridge * (relief_scale * 0.55)))
+        wave = math.sin(cell["lat"] * 22 + cell["row"] * 0.85) * math.cos(cell["lng"] * 22 + cell["col"] * 0.75)
+        ridge = math.sin((cell["row"] + cell["col"]) * 0.65) * 0.5 + 0.5
+        elev = max(0, round(base_elev + wave * (relief_scale * 0.48) + ridge * (relief_scale * 0.52)))
         elevs.append(elev)
     return elevs
 
 
-def populate_dem_slopes(cells, elevations, centroid, d_lat, d_lng, grid_size=5):
+def populate_dem_slopes(cells, elevations, centroid, d_lat, d_lng, grid_size=None):
     """Compute finite-difference slope gradients and topographic convergence across the grid."""
-    n = grid_size
-    dx_meters = max(500.0, d_lng * 111320.0 * math.cos(math.radians(centroid[0])))
-    dy_meters = max(500.0, d_lat * 110540.0)
+    n = grid_size or max(1, round(math.sqrt(len(cells))))
+    dx_meters = max(300.0, d_lng * 111320.0 * math.cos(math.radians(centroid[0])))
+    dy_meters = max(300.0, d_lat * 110540.0)
 
     def elev_at(r, c):
         rr = max(0, min(n - 1, r))
@@ -212,7 +212,7 @@ def populate_dem_slopes(cells, elevations, centroid, d_lat, d_lng, grid_size=5):
         return elevations[rr * n + cc]
 
     spacing_km = math.hypot(dx_meters, dy_meters) / 1000.0
-    micro_slope_gain = max(1.2, min(11.0, math.sqrt(spacing_km) * 2.65))
+    micro_slope_gain = max(1.4, min(12.5, math.sqrt(spacing_km) * 3.15))
 
     for idx, cell in enumerate(cells):
         r, c = cell["row"], cell["col"]
@@ -223,7 +223,7 @@ def populate_dem_slopes(cells, elevations, centroid, d_lat, d_lng, grid_size=5):
         dzdx = (elev_at(r, c + 1) - elev_at(r, c - 1)) / dx_span
         dzdy = (elev_at(r + 1, c) - elev_at(r - 1, c)) / dy_span
         macro_grad = math.hypot(dzdx, dzdy)
-        local_slope_deg = round(min(48.5, max(1.5, math.degrees(math.atan(macro_grad * micro_slope_gain)))), 1)
+        local_slope_deg = round(min(48.5, max(0.5, math.degrees(math.atan(macro_grad * micro_slope_gain)))), 1)
 
         neighbor_mean = (elev_at(r - 1, c) + elev_at(r + 1, c) + elev_at(r, c - 1) + elev_at(r, c + 1)) / 4.0
         convergence = round(neighbor_mean - z, 2)
@@ -393,8 +393,22 @@ def _score_cell_factors(cell, min_elev, elev_span, rain_24h, soil_pct, weights):
     return factors, round(max(1.0, min(5.0, lsi)), 2)
 
 
-def compute_tipping_rain_mm(cell, min_elev, elev_span, weights):
-    """Find minimum 24h rainfall (0-250 mm, 5 mm step) where cell reaches Very High LSI (>= 4.05)."""
+def is_water_or_flat_cell(cell, min_elev=0, study_area_name=""):
+    """Identify water bodies and flat plains where landslide risk must remain Low."""
+    elev = float(cell.get("elev", 0))
+    slope = float(cell.get("slope", 0))
+    conv = float(cell.get("convergence", 0))
+    name_low = (study_area_name or "").lower()
+    water_named = any(tok in name_low for tok in ("lake", "reservoir", "ocean", "sea", "lagoon", "river", "bay", "dam"))
+    is_water = elev <= 2.0 or (slope <= 1.8 and conv >= 10.0 and elev <= min_elev + 15.0) or (water_named and slope < 5.0)
+    is_flat = slope < 5.0
+    return is_water, is_flat
+
+
+def compute_tipping_rain_mm(cell, min_elev, elev_span, weights, is_water=False, is_flat=False):
+    """Find minimum 24h rainfall (0-250 mm, 5 mm step) where steep (>30 deg) cell reaches Very High LSI (>= 4.05)."""
+    if is_water or is_flat or float(cell.get("slope", 0)) <= 30.0:
+        return None
     for mm in range(0, 255, 5):
         est_soil = min(85.0, max(15.0, 20.0 + mm * 0.28))
         _, lsi = _score_cell_factors(cell, min_elev, elev_span, mm, est_soil, weights)
@@ -415,8 +429,9 @@ def compute_susceptibility(
     manual_rain=None,
     preset_id=None,
     centroid=None,
+    study_area_name="",
 ):
-    """Compute per-cell LSI, Factor of Safety, tipping rain, overall risk score, and risk positions."""
+    """Compute per-cell LSI (Low-only for slope <= 30 deg, flat, or water), Fs, tipping rain, and risk positions."""
     rain = resolve_rainfall(weather_mode, manual_rain, live_weather)
     requested_soil = (manual_rain or {}).get("soilType", "auto")
     if requested_soil in SOIL_PRESETS:
@@ -457,16 +472,31 @@ def compute_susceptibility(
     active_cells = [c for c in dem_grid if c.get("inside", True)]
 
     for cell in dem_grid:
-        factors, lsi = _score_cell_factors(
+        factors, raw_lsi = _score_cell_factors(
             cell, min_elev, elev_span, rain["current24h"], rain["soilMoisturePct"], weights
         )
+        is_water, is_flat = is_water_or_flat_cell(cell, min_elev=min_elev, study_area_name=study_area_name)
+        low_only = is_water or is_flat or float(cell["slope"]) <= 30.0
+
+        if low_only:
+            lsi = round(min(2.45, max(1.95, raw_lsi * 0.68)), 2)
+            risk_class = "Low"
+        else:
+            lsi = raw_lsi
+            risk_class = classify_lsi(lsi)
+
         fs, fs_status = compute_factor_of_safety(cell["slope"], rain["current24h"], soil_type)
-        tip_mm = compute_tipping_rain_mm(cell, min_elev, elev_span, weights)
+        if is_water or is_flat:
+            fs = max(1.55, fs)
+            fs_status = "Stable"
+        tip_mm = compute_tipping_rain_mm(cell, min_elev, elev_span, weights, is_water=is_water, is_flat=is_flat)
 
         cell["factors"] = factors
         cell["lsi"] = lsi
-        cell["riskClass"] = classify_lsi(cell["lsi"])
-        cell["color"] = RISK_COLORS[cell["riskClass"]]
+        cell["riskClass"] = risk_class
+        cell["color"] = RISK_COLORS[risk_class]
+        cell["isWater"] = is_water
+        cell["isFlat"] = is_flat
         cell["factorOfSafety"] = fs
         cell["fsStatus"] = fs_status
         cell["tippingRainMm"] = tip_mm
@@ -496,11 +526,14 @@ def compute_susceptibility(
     }
 
     overall_risk = "LOW"
-    if composite_score >= 0.80 or rain["current24h"] >= 115:
-        overall_risk = "CRITICAL"
-    elif composite_score >= thresholds["riskScore"] or rain["current24h"] >= thresholds["rainMm"]:
-        overall_risk = "HIGH"
-    elif composite_score >= 0.45:
+    if high_count > 0:
+        if composite_score >= 0.80 or rain["current24h"] >= 115:
+            overall_risk = "CRITICAL"
+        elif composite_score >= thresholds["riskScore"] or rain["current24h"] >= thresholds["rainMm"]:
+            overall_risk = "HIGH"
+        elif composite_score >= 0.45:
+            overall_risk = "MODERATE"
+    elif cell_count_by_class["Moderate"] > 0 and composite_score >= 0.45:
         overall_risk = "MODERATE"
 
     # Compute validation hit rate against inventory points
@@ -530,6 +563,8 @@ def compute_susceptibility(
             "factorOfSafety": c["factorOfSafety"],
             "fsStatus": c["fsStatus"],
             "tippingRainMm": c["tippingRainMm"],
+            "isWater": c.get("isWater", False),
+            "isFlat": c.get("isFlat", False),
             "bounds": c["bounds"],
         }
         for idx, c in enumerate(ranked_cells)
@@ -557,16 +592,17 @@ def compute_susceptibility(
 
 
 def generate_dem_hotspots(name, dem_grid, rain_data):
-    """Auto-generate up to 6 DEM-detected hotspot events for custom study areas."""
+    """Auto-generate up to 12 DEM-detected points across the selected region."""
     active_cells = [c for c in dem_grid if c.get("inside", True)]
-    sorted_cells = sorted(active_cells, key=lambda c: c["lsi"], reverse=True)[:6]
+    steep_cells = [c for c in active_cells if c.get("slope", 0) > 30.0 and not c.get("isWater") and not c.get("isFlat")]
+    ordered = sorted(steep_cells or active_cells, key=lambda c: (c["lsi"], c["slope"]), reverse=True)[:12]
     today_str = datetime.now(timezone.utc).strftime("%Y-%m-%d")
     short_name = name.split(",")[0].strip() or "Study Area"
     hotspots = []
-    for idx, cell in enumerate(sorted_cells):
+    for idx, cell in enumerate(ordered):
         sev = "Low" if cell["riskClass"] == "Very Low" else cell["riskClass"]
         hotspots.append({
-            "name": f"{short_name} DEM Hotspot #{idx + 1}",
+            "name": f"{short_name} Zone Point #{idx + 1}",
             "region": f"Grid R{cell['row'] + 1}·C{cell['col'] + 1} ({cell['elev']}m)",
             "date": today_str,
             "lat": round(cell["lat"], 4),

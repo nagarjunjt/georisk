@@ -183,6 +183,7 @@ class GeoRiskDatabase:
                 cfg.get("manualRain"),
                 preset_id="kodagu",
                 centroid=centroid,
+                study_area_name=kodagu["name"],
             )
             self.save_study_area(
                 area_id="kodagu",
