@@ -288,6 +288,47 @@ class GeoRiskBackendTestCase(unittest.TestCase):
         self.assertEqual(flat_comp["overallRisk"], "LOW")
         self.assertEqual(flat_comp["highRiskPct"], 0.0)
 
+    def test_zero_mm_rainfall_and_rainfall_dependence(self):
+        # Steep terrain presets must show LOW overall risk and 0% high risk at 0 mm rainfall
+        for pid in ("kodagu", "wayanad", "joshimath", "idukki"):
+            status, _, _ = self._request("POST", "/api/study-areas/analyze", {"presetId": pid})
+            self.assertEqual(status, 200)
+
+            status, _, zero_res = self._request(
+                "PUT",
+                "/api/config/rainfall",
+                {"current24h": 0.0, "soilType": "auto"},
+            )
+            self.assertEqual(status, 200)
+            comp = zero_res["computed"]
+            self.assertEqual(comp["overallRisk"], "LOW")
+            self.assertEqual(comp["highRiskPct"], 0.0)
+            self.assertEqual(comp["compositeScore"], 0.0)
+            self.assertEqual(comp["maxLsi"], 1.0)
+            self.assertEqual(comp["cellCountByClass"]["Moderate"], 0)
+            self.assertEqual(comp["cellCountByClass"]["High"], 0)
+            self.assertEqual(comp["cellCountByClass"]["Very High"], 0)
+
+        # Even if stale soil moisture is sent alongside 0 mm rain, risk remains LOW
+        status, _, zero_stale = self._request(
+            "PUT",
+            "/api/config/rainfall",
+            {"current24h": 0.0, "soilMoisturePct": 44.5, "soilType": "auto"},
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(zero_stale["computed"]["overallRisk"], "LOW")
+        self.assertEqual(zero_stale["computed"]["highRiskPct"], 0.0)
+
+        # Risk increases monotonically with feedable rainfall on steep terrain (idukki)
+        status, _, light = self._request("PUT", "/api/config/rainfall", {"current24h": 20.0, "soilType": "auto"})
+        self.assertEqual(status, 200)
+        status, _, heavy = self._request("PUT", "/api/config/rainfall", {"current24h": 86.0, "soilType": "auto"})
+        self.assertEqual(status, 200)
+        self.assertLess(zero_stale["computed"]["compositeScore"], light["computed"]["compositeScore"])
+        self.assertLess(light["computed"]["compositeScore"], heavy["computed"]["compositeScore"])
+        self.assertGreater(heavy["computed"]["highRiskPct"], 0.0)
+        self.assertIn(heavy["computed"]["overallRisk"], ("HIGH", "CRITICAL"))
+
 
 if __name__ == "__main__":
     unittest.main()

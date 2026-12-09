@@ -313,8 +313,8 @@ export function renderDashboardCards() {
 
   const avgLsiEl = document.getElementById('weightedAvgLsiText');
   if (avgLsiEl) {
-    const meanLsi = Number(state.computed.meanLsi || 3.0).toFixed(2);
-    const maxLsi = Number(state.computed.maxLsi || 3.0).toFixed(2);
+    const meanLsi = Number(state.computed.meanLsi ?? 1.0).toFixed(2);
+    const maxLsi = Number(state.computed.maxLsi ?? 1.0).toFixed(2);
     avgLsiEl.textContent = `Weighted Avg LSI: ${meanLsi} / 5.00 (Peak: ${maxLsi})`;
   }
 
@@ -324,8 +324,31 @@ export function renderDashboardCards() {
   const positions = state.computed.riskPositions || [];
   const inspected =
     (state.selectedCellId && positions.find((p) => p.cellId === state.selectedCellId)) || peak;
+  const hasActiveRiskArea = rain.current24h > 0 && (state.computed.maxLsi ?? 1.0) >= 1.95;
   if (peakCard && posListEl) {
-    if (inspected) {
+    if (inspected && !hasActiveRiskArea) {
+      const tipText =
+        inspected.tippingRainMm !== null && inspected.tippingRainMm !== undefined
+          ? `${inspected.tippingRainMm} mm`
+          : '>250 mm / Low';
+      peakCard.className = 'p-3.5 rounded-xl bg-emerald-50/70 border border-emerald-200/80 text-xs text-slate-700';
+      peakCard.innerHTML = `
+        <div class="space-y-1.5">
+          <div class="text-[10px] font-bold uppercase tracking-wider text-emerald-700">Safe Dry Baseline (${rain.current24h} mm Rain)</div>
+          <div class="text-sm font-extrabold text-emerald-900">No Active Landslide Risk Area</div>
+          <div class="text-[11px] text-emerald-800/85 leading-relaxed">
+            All grid cells are in <strong>Very Low</strong> susceptibility (LSI ${Number(state.computed.maxLsi ?? 1.0).toFixed(2)} / 5.00). No rainfall-triggered hazard zones are active.
+          </div>
+        </div>
+      `;
+      posListEl.innerHTML = `
+        <div class="px-3 py-2 rounded-xl bg-slate-50 border border-slate-100 flex items-center justify-between gap-2 text-[11px] text-slate-600">
+          <span>Steepest terrain <strong>${escapeHtml(inspected.cellId)}</strong> (${inspected.slope}°) triggers Very High risk at <strong>&ge; ${tipText}</strong></span>
+          <button onclick="locateRiskCell('${escapeHtml(inspected.cellId)}')" class="px-2.5 py-1 rounded-lg bg-slate-200/80 hover:bg-emerald-600 text-slate-700 hover:text-white font-semibold shrink-0 transition">View</button>
+        </div>
+      `;
+    } else if (inspected) {
+      peakCard.className = 'p-3.5 rounded-xl bg-rose-50/60 border border-rose-200/80 text-xs text-slate-700';
       const isPeakCell = peak && inspected.cellId === peak.cellId;
       const fsVal = Number(inspected.factorOfSafety ?? 1.2);
       const fsStatus = inspected.fsStatus || (fsVal < 1.0 ? 'Unstable' : fsVal < 1.35 ? 'Marginal' : 'Stable');
@@ -407,6 +430,10 @@ export function renderDashboardCards() {
     badge.className = 'inline-block px-2.5 py-1 rounded-lg bg-amber-50 text-amber-700 text-[11px] font-extrabold uppercase tracking-wide mb-2';
     badge.textContent = 'Moderate Susceptibility';
     desc.textContent = `Moderate terrain susceptibility across ${state.studyArea.name}. Watch localized steep cut-slopes during heavy rain.`;
+  } else if (rain.current24h <= 0 || compositeScore < 0.10) {
+    badge.className = 'inline-block px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-700 text-[11px] font-extrabold uppercase tracking-wide mb-2';
+    badge.textContent = 'No Active Risk (Dry)';
+    desc.textContent = '0 mm rainfall input — no hydrological trigger active. All terrain cells remain in safe Low / Very Low baseline.';
   } else {
     badge.className = 'inline-block px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-700 text-[11px] font-extrabold uppercase tracking-wide mb-2';
     badge.textContent = 'Low Susceptibility';
@@ -414,7 +441,7 @@ export function renderDashboardCards() {
   }
 
   document.getElementById('riskParametersContainer').innerHTML = FACTOR_META.map((f) => {
-    const pct = factorAvgPct[f.key] || 50;
+    const pct = factorAvgPct[f.key] ?? 20;
     const color = pct >= 76 ? 'bg-red-500' : pct >= 62 ? 'bg-orange-500' : pct >= 48 ? 'bg-amber-400' : 'bg-emerald-500';
     return `
       <div>

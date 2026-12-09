@@ -141,7 +141,8 @@ export function renderMapLayers() {
     }).addTo(g.boundary);
 
     // 2. 8x8 Susceptibility Grid Cells
-    const peakCellId = state.computed?.peakRiskPosition?.cellId || null;
+    const hasElevatedRisk = (state.computed?.maxLsi ?? 1.0) >= 2.65;
+    const peakCellId = hasElevatedRisk ? (state.computed?.peakRiskPosition?.cellId || null) : null;
     (state.studyArea.demGrid || [])
       .filter((c) => c.inside)
       .forEach((cell) => {
@@ -176,9 +177,9 @@ export function renderMapLayers() {
         rect.addTo(g.zones);
       });
 
-    // Highlight Peak Risk Area Position Marker
+    // Highlight Peak Risk Area Position Marker only when Moderate+ risk exists
     const peak = state.computed?.peakRiskPosition;
-    if (peak) {
+    if (peak && hasElevatedRisk) {
       L.circleMarker([peak.lat, peak.lng], {
         radius: 9,
         color: '#ffffff',

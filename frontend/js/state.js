@@ -216,8 +216,10 @@ export function previewLocalScenario(rainMm, soilPct, requestedSoilType) {
   const soil = SOIL_PRESETS[effectiveSoil] || SOIL_PRESETS.laterite;
   const w = state.weights;
 
-  const rainBase = Math.min(4.85, Math.max(1.2, 1.15 + rainMm / 26));
-  const soilBase = Math.min(4.9, Math.max(1.3, 1.2 + soilPct / 14));
+  const safeRain = Math.max(0, Number(rainMm) || 0);
+  const safeSoil = Math.max(0, Number(soilPct) || 0);
+  const rainBase = Math.min(4.85, Math.max(1.0, 1.0 + safeRain / 26));
+  const soilBase = Math.min(4.9, Math.max(1.0, 1.0 + safeSoil / 16));
   const counts = { 'Very Low': 0, Low: 0, Moderate: 0, High: 0, 'Very High': 0 };
 
   const classify = (lsi) => {
@@ -232,7 +234,7 @@ export function previewLocalScenario(rainMm, soilPct, requestedSoilType) {
     const beta = (Math.max(1, Math.min(60, slopeDeg)) * Math.PI) / 180;
     const phi = (soil.phi * Math.PI) / 180;
     const z = 2.5;
-    const m = Math.min(1.0, Math.max(0.05, rainMm / 160));
+    const m = Math.min(1.0, Math.max(0.0, safeRain / 160));
     const cosB = Math.cos(beta);
     const sinB = Math.max(0.02, Math.sin(beta));
     const normalStress = (soil.gamma * z - m * 9.81 * z) * cosB * cosB;
@@ -244,15 +246,18 @@ export function previewLocalScenario(rainMm, soilPct, requestedSoilType) {
     };
   };
 
+  const rainTrigger = safeRain <= 0 ? 0.0 : Math.min(1.0, Math.pow(safeRain / 65, 0.75));
+  const factorSums = { slope: 0, rainfall: 0, lulc: 0, geology: 0, soil: 0, drainage: 0 };
+
   demGrid.forEach((cell) => {
     const elevNorm = (cell.elev - minElev) / elevSpan;
     const rSlope = Math.min(5, Math.max(1, 1 + cell.slope / 9.2));
-    const rRain = Math.min(5, Math.max(1, rainBase * (0.86 + 0.28 * elevNorm)));
+    const rRain = safeRain <= 0 ? 1.0 : Math.min(5, Math.max(1, 1 + (rainBase - 1) * (0.86 + 0.28 * elevNorm)));
     const lulcNoise = Math.sin(cell.lat * 55 + cell.lng * 40) * 0.5 + 0.5;
     const rLulc = Math.min(5, Math.max(1.2, 1.6 + cell.slope / 22 + lulcNoise * 1.4));
     const geoNoise = Math.cos(cell.lat * 42 - cell.lng * 38) * 0.5 + 0.5;
     const rGeo = Math.min(5, Math.max(1.3, 1.8 + elevNorm * 1.6 + geoNoise * 1.2));
-    const rSoil = Math.min(5, Math.max(1.2, soilBase * 0.65 + (cell.slope / 24) * 1.4));
+    const rSoil = Math.min(5, Math.max(1.0, soilBase * 0.65 + (cell.slope / 24) * 1.4));
     const convNorm = Math.max(0, Math.min(1, ((cell.convergence || 0) + 120) / 260));
     const rDrain = Math.min(5, Math.max(1.3, 1.6 + convNorm * 2.2 + cell.slope / 35));
 
@@ -263,7 +268,7 @@ export function previewLocalScenario(rainMm, soilPct, requestedSoilType) {
       w.geology * rGeo +
       w.soil * rSoil +
       w.drainage * rDrain;
-    const boundedRaw = Number(Math.max(1, Math.min(5, rawLsi)).toFixed(2));
+    const boundedRaw = Number(Math.max(1, Math.min(5, 1.0 + rainTrigger * (rawLsi - 1.0))).toFixed(2));
     const nameLow = (state.studyArea.name || '').toLowerCase();
     const waterNamed = ['lake', 'reservoir', 'ocean', 'sea', 'lagoon', 'river', 'bay', 'dam'].some((t) => nameLow.includes(t));
     const isWater =
@@ -275,21 +280,32 @@ export function previewLocalScenario(rainMm, soilPct, requestedSoilType) {
 
     cell.isWater = isWater;
     cell.isFlat = isFlat;
-    cell.lsi = lowOnly ? Number(Math.min(2.45, Math.max(1.95, boundedRaw * 0.68)).toFixed(2)) : boundedRaw;
-    cell.riskClass = lowOnly ? 'Low' : classify(cell.lsi);
+    cell.lsi = safeRain <= 0 ? 1.0 : (lowOnly ? Number(Math.min(2.45, Math.max(1.95, boundedRaw * 0.68)).toFixed(2)) : boundedRaw);
+    cell.riskClass = safeRain <= 0 ? 'Very Low' : (lowOnly ? 'Low' : classify(cell.lsi));
     cell.color = RISK_COLORS[cell.riskClass];
     const fsInfo = calcFs(cell.slope);
     cell.factorOfSafety = isWater || isFlat ? Math.max(1.55, fsInfo.fs) : fsInfo.fs;
     cell.fsStatus = isWater || isFlat ? 'Stable' : fsInfo.status;
-    if (cell.inside !== false) counts[cell.riskClass] += 1;
+    if (cell.inside !== false) {
+      counts[cell.riskClass] += 1;
+      factorSums.slope += rSlope;
+      factorSums.rainfall += rRain;
+      factorSums.lulc += rLulc;
+      factorSums.geology += rGeo;
+      factorSums.soil += rSoil;
+      factorSums.drainage += rDrain;
+    }
   });
 
   const nActive = Math.max(1, active.length);
   const meanLsi = active.reduce((s, c) => s + c.lsi, 0) / nActive;
   const maxLsi = Math.max(...active.map((c) => c.lsi));
-  const score = Number(Math.max(0.1, Math.min(0.98, ((meanLsi * 0.52 + maxLsi * 0.48) - 1) / 4)).toFixed(2));
+  const score = Number(Math.max(0, Math.min(0.98, ((meanLsi * 0.52 + maxLsi * 0.48) - 1) / 4)).toFixed(2));
   const highCount = counts.High + counts['Very High'];
   const highPct = Number(((highCount / nActive) * 100).toFixed(1));
+  const areaKm2 = state.studyArea.areaKm2 || 0;
+  const areaByClass = Object.fromEntries(Object.entries(counts).map(([cls, cnt]) => [cls, Math.round((cnt / nActive) * areaKm2)]));
+  const factorAvgPct = Object.fromEntries(Object.entries(factorSums).map(([k, v]) => [k, Math.round(((v / nActive) / 5) * 100)]));
 
   let overallRisk = 'LOW';
   if (highCount > 0) {
@@ -340,7 +356,9 @@ export function previewLocalScenario(rainMm, soilPct, requestedSoilType) {
     soilReason,
     overallRisk,
     highRiskPct: highPct,
+    areaByClass,
     cellCountByClass: counts,
+    factorAvgPct,
     peakRiskPosition: ranked[0] || null,
     riskPositions: ranked,
   };

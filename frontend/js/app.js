@@ -256,9 +256,10 @@ async function saveRainfallPayload(rainVal, soilVal, soilType, toastPrefix = 'Ca
     applyServerPayload(res);
     updateAllUI(false);
     const peak = res.computed?.peakRiskPosition;
-    const posMsg = peak
+    const hasActiveRisk = rainVal > 0 && (res.computed?.maxLsi ?? 1.0) >= 1.95;
+    const posMsg = peak && hasActiveRisk
       ? ` · Peak: ${peak.cellId} (${peak.lat.toFixed(3)}°, ${peak.lng.toFixed(3)}°, Fs=${peak.factorOfSafety})`
-      : '';
+      : ' · No active risk area (dry baseline)';
     showToast(`${toastPrefix} (${res.computed.overallRisk}, Score ${res.computed.compositeScore.toFixed(2)})${posMsg}`, 'success');
   } catch (err) {
     showToast(`Rainfall calculation failed: ${err.message}`, 'info');
@@ -267,12 +268,29 @@ async function saveRainfallPayload(rainVal, soilVal, soilType, toastPrefix = 'Ca
 
 function onRainSliderInput(val) {
   const rainMm = Number(val);
-  const estSoil = Number(Math.min(85, Math.max(15, 20 + rainMm * 0.28)).toFixed(1));
+  const estSoil = rainMm <= 0 ? 15.0 : Number(Math.min(85, Math.max(15, 20 + rainMm * 0.28)).toFixed(1));
   const soilType = document.getElementById('manualSoilSelect')?.value || state.manualRain.soilType || 'auto';
   const rainInp = document.getElementById('manualRainInput');
   const soilInp = document.getElementById('manualSoilInput');
   const lbl = document.getElementById('manualRainSliderLbl');
   if (rainInp) rainInp.value = rainMm;
+  if (soilInp) soilInp.value = estSoil;
+  if (lbl) lbl.textContent = `${rainMm} mm`;
+
+  previewLocalScenario(rainMm, estSoil, soilType);
+  updateAllUI(false);
+}
+
+function onRainNumberInput(val) {
+  if (val === '' || val === null || val === undefined) return;
+  const rainMm = parseFloat(val);
+  if (!Number.isFinite(rainMm) || rainMm < 0) return;
+  const estSoil = rainMm <= 0 ? 15.0 : Number(Math.min(85, Math.max(15, 20 + rainMm * 0.28)).toFixed(1));
+  const soilType = document.getElementById('manualSoilSelect')?.value || state.manualRain.soilType || 'auto';
+  const slider = document.getElementById('manualRainSlider');
+  const soilInp = document.getElementById('manualSoilInput');
+  const lbl = document.getElementById('manualRainSliderLbl');
+  if (slider) slider.value = Math.min(250, Math.max(0, rainMm));
   if (soilInp) soilInp.value = estSoil;
   if (lbl) lbl.textContent = `${rainMm} mm`;
 
@@ -560,6 +578,7 @@ Object.assign(window, {
   deleteSavedArea,
   reRunFullAnalysis,
   onRainSliderInput,
+  onRainNumberInput,
   onRainSliderCommit,
   onSoilTypeChange,
   submitManualRainfallForm,

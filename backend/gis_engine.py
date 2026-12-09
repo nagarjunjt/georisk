@@ -343,7 +343,7 @@ def compute_factor_of_safety(slope_deg, current_24h_rain, soil_type="laterite"):
     beta = math.radians(max(1.0, min(60.0, float(slope_deg))))
     phi = math.radians(soil["phi"])
     z = 2.5
-    m = min(1.0, max(0.05, float(current_24h_rain) / 160.0))
+    m = min(1.0, max(0.0, float(current_24h_rain) / 160.0))
     gamma_w = 9.81
     cos_b = math.cos(beta)
     sin_b = max(0.02, math.sin(beta))
@@ -355,13 +355,15 @@ def compute_factor_of_safety(slope_deg, current_24h_rain, soil_type="laterite"):
 
 
 def _score_cell_factors(cell, min_elev, elev_span, rain_24h, soil_pct, weights):
-    """Compute the 6 factor ratings and weighted LSI for one grid cell."""
-    rain_base_rating = min(4.85, max(1.2, 1.15 + (rain_24h / 26.0)))
-    soil_base_rating = min(4.9, max(1.3, 1.2 + (soil_pct / 14.0)))
+    """Compute the 6 factor ratings and rainfall-dependent weighted LSI for one grid cell."""
+    rain_24h = max(0.0, float(rain_24h))
+    soil_pct = max(0.0, float(soil_pct))
+    rain_base_rating = min(4.85, max(1.0, 1.0 + (rain_24h / 26.0)))
+    soil_base_rating = min(4.9, max(1.0, 1.0 + (soil_pct / 16.0)))
     elev_norm = (cell["elev"] - min_elev) / elev_span
 
     r_slope = min(5.0, max(1.0, 1.0 + (cell["slope"] / 9.2)))
-    r_rain = min(5.0, max(1.0, rain_base_rating * (0.86 + 0.28 * elev_norm)))
+    r_rain = 1.0 if rain_24h <= 0.0 else min(5.0, max(1.0, 1.0 + (rain_base_rating - 1.0) * (0.86 + 0.28 * elev_norm)))
 
     lulc_noise = math.sin(cell["lat"] * 55 + cell["lng"] * 40) * 0.5 + 0.5
     r_lulc = min(5.0, max(1.2, 1.6 + (cell["slope"] / 22.0) + lulc_noise * 1.4))
@@ -369,12 +371,12 @@ def _score_cell_factors(cell, min_elev, elev_span, rain_24h, soil_pct, weights):
     geo_noise = math.cos(cell["lat"] * 42 - cell["lng"] * 38) * 0.5 + 0.5
     r_geo = min(5.0, max(1.3, 1.8 + elev_norm * 1.6 + geo_noise * 1.2))
 
-    r_soil = min(5.0, max(1.2, soil_base_rating * 0.65 + (cell["slope"] / 24.0) * 1.4))
+    r_soil = min(5.0, max(1.0, soil_base_rating * 0.65 + (cell["slope"] / 24.0) * 1.4))
 
     conv_norm = max(0.0, min(1.0, (cell["convergence"] + 120.0) / 260.0))
     r_drain = min(5.0, max(1.3, 1.6 + conv_norm * 2.2 + (cell["slope"] / 35.0)))
 
-    lsi = (
+    raw_lsi = (
         weights["slope"] * r_slope
         + weights["rainfall"] * r_rain
         + weights["lulc"] * r_lulc
@@ -382,6 +384,9 @@ def _score_cell_factors(cell, min_elev, elev_span, rain_24h, soil_pct, weights):
         + weights["soil"] * r_soil
         + weights["drainage"] * r_drain
     )
+    # Rainfall trigger dependence: 0 mm rainfall yields Low/Very Low baseline with no active hazard
+    rain_trigger = 0.0 if rain_24h <= 0.0 else min(1.0, (rain_24h / 65.0) ** 0.75)
+    lsi = 1.0 + rain_trigger * (raw_lsi - 1.0)
     factors = {
         "slope": round(r_slope, 2),
         "rainfall": round(r_rain, 2),
@@ -478,7 +483,10 @@ def compute_susceptibility(
         is_water, is_flat = is_water_or_flat_cell(cell, min_elev=min_elev, study_area_name=study_area_name)
         low_only = is_water or is_flat or float(cell["slope"]) <= 30.0
 
-        if low_only:
+        if float(rain.get("current24h", 0.0)) <= 0.0:
+            lsi = 1.0
+            risk_class = "Very Low"
+        elif low_only:
             lsi = round(min(2.45, max(1.95, raw_lsi * 0.68)), 2)
             risk_class = "Low"
         else:
@@ -511,7 +519,7 @@ def compute_susceptibility(
     max_lsi = max(c["lsi"] for c in active_cells)
 
     raw_composite = ((mean_lsi * 0.52 + max_lsi * 0.48) - 1.0) / 4.0
-    composite_score = round(max(0.10, min(0.98, raw_composite)), 2)
+    composite_score = round(max(0.0, min(0.98, raw_composite)), 2)
 
     high_count = cell_count_by_class["High"] + cell_count_by_class["Very High"]
     high_risk_pct = round((high_count / n_active) * 100.0, 1)
@@ -620,7 +628,7 @@ def inspect_point(lat, lng, dem_grid, study_area_name):
         return None
     nearest = min(dem_grid, key=lambda c: math.hypot(lat - c["lat"], lng - c["lng"]))
     jitter = (math.sin(lat * 180.0) + math.cos(lng * 180.0)) * 0.12
-    local_lsi = round(max(1.05, min(4.95, nearest["lsi"] + jitter)), 2)
+    local_lsi = 1.0 if nearest["lsi"] <= 1.0 else round(max(1.05, min(4.95, nearest["lsi"] + jitter)), 2)
     local_class = classify_lsi(local_lsi)
     local_slope = round(max(1.0, min(48.0, nearest["slope"] + jitter * 4.0)), 1)
     local_elev = max(0, round(nearest["elev"] + jitter * 35.0))

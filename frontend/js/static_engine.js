@@ -406,25 +406,29 @@ function classifyLsi(lsi) {
 }
 
 function scoreCellFactors(cell, minElev, elevSpan, rain24h, soilPct, weights) {
-  const rainBase = Math.min(4.85, Math.max(1.2, 1.15 + rain24h / 26));
-  const soilBase = Math.min(4.9, Math.max(1.3, 1.2 + soilPct / 14));
+  const safeRain = Math.max(0, Number(rain24h) || 0);
+  const safeSoil = Math.max(0, Number(soilPct) || 0);
+  const rainBase = Math.min(4.85, Math.max(1.0, 1.0 + safeRain / 26));
+  const soilBase = Math.min(4.9, Math.max(1.0, 1.0 + safeSoil / 16));
   const elevNorm = (cell.elev - minElev) / elevSpan;
   const rSlope = Math.min(5, Math.max(1, 1 + cell.slope / 9.2));
-  const rRain = Math.min(5, Math.max(1, rainBase * (0.86 + 0.28 * elevNorm)));
+  const rRain = safeRain <= 0 ? 1.0 : Math.min(5, Math.max(1, 1 + (rainBase - 1) * (0.86 + 0.28 * elevNorm)));
   const lulcNoise = Math.sin(cell.lat * 55 + cell.lng * 40) * 0.5 + 0.5;
   const rLulc = Math.min(5, Math.max(1.2, 1.6 + cell.slope / 22 + lulcNoise * 1.4));
   const geoNoise = Math.cos(cell.lat * 42 - cell.lng * 38) * 0.5 + 0.5;
   const rGeo = Math.min(5, Math.max(1.3, 1.8 + elevNorm * 1.6 + geoNoise * 1.2));
-  const rSoil = Math.min(5, Math.max(1.2, soilBase * 0.65 + (cell.slope / 24) * 1.4));
+  const rSoil = Math.min(5, Math.max(1.0, soilBase * 0.65 + (cell.slope / 24) * 1.4));
   const convNorm = Math.max(0, Math.min(1, ((cell.convergence || 0) + 120) / 260));
   const rDrain = Math.min(5, Math.max(1.3, 1.6 + convNorm * 2.2 + cell.slope / 35));
-  const lsi =
+  const rawLsi =
     weights.slope * rSlope +
     weights.rainfall * rRain +
     weights.lulc * rLulc +
     weights.geology * rGeo +
     weights.soil * rSoil +
     weights.drainage * rDrain;
+  const rainTrigger = safeRain <= 0 ? 0.0 : Math.min(1.0, Math.pow(safeRain / 65, 0.75));
+  const lsi = 1.0 + rainTrigger * (rawLsi - 1.0);
   return {
     factors: {
       slope: Number(rSlope.toFixed(2)),
@@ -443,7 +447,7 @@ function computeFactorOfSafety(slopeDeg, current24hRain, soilType) {
   const beta = (Math.max(1, Math.min(60, slopeDeg)) * Math.PI) / 180;
   const phi = (soil.phi * Math.PI) / 180;
   const z = 2.5;
-  const m = Math.min(1.0, Math.max(0.05, current24hRain / 160));
+  const m = Math.min(1.0, Math.max(0.0, current24hRain / 160));
   const cosB = Math.cos(beta);
   const sinB = Math.max(0.02, Math.sin(beta));
   const normalStress = (soil.gamma * z - m * 9.81 * z) * cosB * cosB;
@@ -502,8 +506,9 @@ function computeSusceptibility(area, cfg, inventory) {
     const { factors, lsi: rawLsi } = scoreCellFactors(cell, minElev, elevSpan, rain.current24h, rain.soilMoisturePct, cfg.weights);
     const { isWater, isFlat } = isWaterOrFlatCell(cell, minElev, area.name);
     const lowOnly = isWater || isFlat || Number(cell.slope) <= 30.0;
-    const lsi = lowOnly ? Number(Math.min(2.45, Math.max(1.95, rawLsi * 0.68)).toFixed(2)) : rawLsi;
-    const riskClass = lowOnly ? 'Low' : classifyLsi(lsi);
+    const isDry = Number(rain.current24h || 0) <= 0;
+    const lsi = isDry ? 1.0 : (lowOnly ? Number(Math.min(2.45, Math.max(1.95, rawLsi * 0.68)).toFixed(2)) : rawLsi);
+    const riskClass = isDry ? 'Very Low' : (lowOnly ? 'Low' : classifyLsi(lsi));
     const fsRes = computeFactorOfSafety(cell.slope, rain.current24h, soilType);
     cell.factors = factors;
     cell.lsi = lsi;
@@ -523,7 +528,7 @@ function computeSusceptibility(area, cfg, inventory) {
   const nActive = Math.max(1, active.length);
   const meanLsi = active.reduce((s, c) => s + c.lsi, 0) / nActive;
   const maxLsi = Math.max(...active.map((c) => c.lsi));
-  const compositeScore = Number(Math.max(0.1, Math.min(0.98, ((meanLsi * 0.52 + maxLsi * 0.48) - 1) / 4)).toFixed(2));
+  const compositeScore = Number(Math.max(0, Math.min(0.98, ((meanLsi * 0.52 + maxLsi * 0.48) - 1) / 4)).toFixed(2));
   const highCount = counts.High + counts['Very High'];
   const highRiskPct = Number(((highCount / nActive) * 100).toFixed(1));
   const areaByClass = Object.fromEntries(Object.entries(counts).map(([cls, cnt]) => [cls, Math.round((cnt / nActive) * area.areaKm2)]));
@@ -1001,6 +1006,8 @@ export const staticEngine = {
     const soilMoisturePct =
       payload.soilMoisturePct != null && payload.soilMoisturePct !== ''
         ? Number(Math.max(0, Math.min(100, Number(payload.soilMoisturePct))).toFixed(1))
+        : current24h <= 0
+        ? 15.0
         : Number(Math.min(85, Math.max(15, 20 + current24h * 0.28)).toFixed(1));
     const soilType = SOIL_PRESETS[payload.soilType] ? payload.soilType : 'auto';
     const profile = [0.50, 0.72, 0.90, 1.00, 1.08, 0.82, 0.60];
@@ -1156,7 +1163,7 @@ export const staticEngine = {
       if (d < bestDist) { bestDist = d; nearest = c; }
     }
     const jitter = (Math.sin(lat * 180) + Math.cos(lng * 180)) * 0.12;
-    const localLsi = Number(Math.max(1.05, Math.min(4.95, nearest.lsi + jitter)).toFixed(2));
+    const localLsi = nearest.lsi <= 1.0 ? 1.0 : Number(Math.max(1.05, Math.min(4.95, nearest.lsi + jitter)).toFixed(2));
     const localClass = classifyLsi(localLsi);
     return {
       lat: Number(lat.toFixed(5)),

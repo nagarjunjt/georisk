@@ -309,6 +309,8 @@ class GeoRiskService:
 
         if payload.get("soilMoisturePct") not in (None, ""):
             soil_pct = round(max(0.0, min(100.0, float(payload["soilMoisturePct"]))), 1)
+        elif current_24h <= 0.0:
+            soil_pct = 15.0
         else:
             soil_pct = round(min(85.0, max(15.0, 20.0 + current_24h * 0.28)), 1)
 
