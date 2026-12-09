@@ -751,9 +751,12 @@
 
           <!-- Top-Left Controls -->
           <div class="absolute top-4 left-4 z-10 bg-[#0f1f1c]/90 backdrop-blur-md border border-emerald-500/25 rounded-2xl p-3.5 text-xs text-slate-100 space-y-3 w-72 shadow-xl">
-            <div class="flex items-center justify-between border-b border-white/10 pb-2">
-              <span class="font-bold text-emerald-300">3D Terrain Surface</span>
-              <span id="terrain3dAreaLabel" class="text-[11px] text-slate-300 truncate max-w-[140px]">Kodagu</span>
+            <div class="flex items-center justify-between border-b border-white/10 pb-2 gap-2">
+              <div>
+                <div class="font-bold text-emerald-300">3D Satellite Terrain</div>
+                <div id="terrain3dSatStatus" class="text-[10px] text-emerald-300 font-semibold mt-0.5">Loading Satellite Imagery...</div>
+              </div>
+              <span id="terrain3dAreaLabel" class="text-[11px] text-slate-300 truncate max-w-[115px] text-right">Kodagu</span>
             </div>
             <div>
               <div class="flex justify-between text-[11px] mb-1">
@@ -763,11 +766,13 @@
               <input id="terrain3dExagSlider" type="range" min="0.8" max="4.0" step="0.2" value="2.0" oninput="set3DExaggeration(this.value)" class="w-full h-1.5 bg-slate-700 rounded-lg cursor-pointer" />
             </div>
             <div class="space-y-1.5">
-              <div class="text-[11px] text-slate-300 font-semibold">Color Overlay</div>
+              <div class="text-[11px] text-slate-300 font-semibold">Surface Overlay</div>
               <div class="flex flex-wrap gap-1.5">
-                <button onclick="set3DColorMode('risk')" data-t3d-mode="risk" class="t3d-mode-btn px-3 py-1.5 rounded-lg text-xs font-bold bg-emerald-600 text-white transition">Risk Class</button>
-                <button onclick="set3DColorMode('slope')" data-t3d-mode="slope" class="t3d-mode-btn px-3 py-1.5 rounded-lg text-xs font-semibold bg-white/10 text-slate-200 hover:bg-white/20 transition">Slope (&gt;30°)</button>
-                <button onclick="set3DColorMode('elevation')" data-t3d-mode="elevation" class="t3d-mode-btn px-3 py-1.5 rounded-lg text-xs font-semibold bg-white/10 text-slate-200 hover:bg-white/20 transition">Elevation</button>
+                <button onclick="set3DColorMode('satellite')" data-t3d-mode="satellite" class="t3d-mode-btn px-2.5 py-1.5 rounded-lg text-xs font-bold bg-emerald-600 text-white transition">Satellite</button>
+                <button onclick="set3DColorMode('sat_risk')" data-t3d-mode="sat_risk" class="t3d-mode-btn px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-white/10 text-slate-200 hover:bg-white/20 transition">Sat + Risk</button>
+                <button onclick="set3DColorMode('risk')" data-t3d-mode="risk" class="t3d-mode-btn px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-white/10 text-slate-200 hover:bg-white/20 transition">Risk Class</button>
+                <button onclick="set3DColorMode('slope')" data-t3d-mode="slope" class="t3d-mode-btn px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-white/10 text-slate-200 hover:bg-white/20 transition">Slope (&gt;30°)</button>
+                <button onclick="set3DColorMode('elevation')" data-t3d-mode="elevation" class="t3d-mode-btn px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-white/10 text-slate-200 hover:bg-white/20 transition">Elevation</button>
               </div>
             </div>
             <div class="flex gap-2 pt-1 border-t border-white/10">

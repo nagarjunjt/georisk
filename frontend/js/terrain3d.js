@@ -1,6 +1,7 @@
 /**
- * Interactive 3D Terrain & Landslide Susceptibility Surface Renderer (zero-dependency HTML5 Canvas).
- * Supports 360° orbit drag, scroll zoom, vertical exaggeration, color modes, 3D hotspot pins, and cell hover.
+ * Interactive 3D Terrain & Satellite Susceptibility Surface Renderer (zero-dependency HTML5 Canvas).
+ * Supports 360° orbit drag, scroll zoom, vertical exaggeration, Esri Satellite texture draping,
+ * Risk/Slope/Elevation overlays, 3D hotspot pins, and cell hover inspection.
  */
 
 import { RISK_COLORS, escapeHtml, state } from './state.js';
@@ -8,11 +9,11 @@ import { RISK_COLORS, escapeHtml, state } from './state.js';
 const cam = {
   yaw: -0.68,
   pitch: 0.56,
-  zoom: 0.92,
+  zoom: 0.94,
   exaggeration: 2.0,
-  colorMode: 'risk', // 'risk' | 'elevation' | 'slope'
+  colorMode: 'satellite', // 'satellite' | 'sat_risk' | 'risk' | 'slope' | 'elevation'
   autoRotate: false,
-  showGridLines: true,
+  showGridLines: false,
   dragging: false,
   lastX: 0,
   lastY: 0,
@@ -24,15 +25,27 @@ const cam = {
 let bound = false;
 let lastScreenCells = [];
 
+const satCache = {
+  key: null,
+  canvas: null,
+  loading: false,
+  loadedCount: 0,
+  totalCount: 0,
+  failed: false,
+};
+
 function hexToRgb(hex) {
   const clean = (hex || '#84cc16').replace('#', '');
   const n = parseInt(clean, 16);
   return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
 }
 
-function shadeColor(rgb, factor) {
+function shadeColor(rgb, factor, alpha = 1) {
   const f = Math.max(0.38, Math.min(1.22, factor));
-  return `rgb(${Math.min(255, Math.round(rgb[0] * f))}, ${Math.min(255, Math.round(rgb[1] * f))}, ${Math.min(255, Math.round(rgb[2] * f))})`;
+  const r = Math.min(255, Math.round(rgb[0] * f));
+  const g = Math.min(255, Math.round(rgb[1] * f));
+  const b = Math.min(255, Math.round(rgb[2] * f));
+  return alpha < 1 ? `rgba(${r}, ${g}, ${b}, ${alpha})` : `rgb(${r}, ${g}, ${b})`;
 }
 
 function getElevationColor(normElev) {
@@ -60,6 +73,163 @@ function getCellRgb(cell, minElev, elevSpan) {
   return hexToRgb(cell.color || RISK_COLORS[cell.riskClass] || '#84cc16');
 }
 
+function lng2tileX(lng, z) {
+  return ((lng + 180) / 360) * Math.pow(2, z);
+}
+
+function lat2tileY(lat, z) {
+  const rad = (Math.max(-85, Math.min(85, lat)) * Math.PI) / 180;
+  return ((1 - Math.log(Math.tan(rad) + 1 / Math.cos(rad)) / Math.PI) / 2) * Math.pow(2, z);
+}
+
+function updateSatStatusBadge() {
+  const badge = document.getElementById('terrain3dSatStatus');
+  if (!badge) return;
+  if (cam.colorMode !== 'satellite' && cam.colorMode !== 'sat_risk') {
+    badge.classList.add('hidden');
+    return;
+  }
+  badge.classList.remove('hidden');
+  if (satCache.loading) {
+    badge.textContent = `Loading Satellite (${satCache.loadedCount}/${satCache.totalCount} tiles)...`;
+    badge.className = 'px-2.5 py-1 rounded-lg bg-amber-500/20 border border-amber-400/30 text-[11px] font-semibold text-amber-200';
+  } else if (satCache.loadedCount > 0) {
+    badge.textContent = 'Esri World Imagery Live';
+    badge.className = 'px-2.5 py-1 rounded-lg bg-emerald-500/20 border border-emerald-400/30 text-[11px] font-semibold text-emerald-200';
+  } else {
+    badge.textContent = 'Satellite Offline Fallback';
+    badge.className = 'px-2.5 py-1 rounded-lg bg-slate-700/80 border border-slate-500/40 text-[11px] font-semibold text-slate-300';
+  }
+}
+
+function ensureSatelliteTexture() {
+  const sa = state.studyArea;
+  if (!sa?.bbox) return null;
+  const b = sa.bbox;
+  const key = `${sa.id}:${b.minLat.toFixed(4)},${b.minLng.toFixed(4)},${b.maxLat.toFixed(4)},${b.maxLng.toFixed(4)}`;
+  if (satCache.key === key && satCache.canvas) {
+    updateSatStatusBadge();
+    return satCache.canvas;
+  }
+
+  // Pick zoom so bbox spans roughly 2..4 tiles across
+  let z = 11;
+  for (let cand = 14; cand >= 7; cand--) {
+    const spanX = lng2tileX(b.maxLng, cand) - lng2tileX(b.minLng, cand);
+    const spanY = lat2tileY(b.minLat, cand) - lat2tileY(b.maxLat, cand);
+    if (spanX <= 4.2 && spanY <= 4.2) {
+      z = cand;
+      break;
+    }
+  }
+
+  const xMin = lng2tileX(b.minLng, z);
+  const xMax = lng2tileX(b.maxLng, z);
+  const yMin = lat2tileY(b.maxLat, z);
+  const yMax = lat2tileY(b.minLat, z);
+
+  const tx0 = Math.floor(xMin);
+  const tx1 = Math.floor(xMax);
+  const ty0 = Math.floor(yMin);
+  const ty1 = Math.floor(yMax);
+
+  const texSize = 640;
+  const off = document.createElement('canvas');
+  off.width = texSize;
+  off.height = texSize;
+  const octx = off.getContext('2d');
+  // Base natural satellite-toned placeholder while tiles stream in
+  octx.fillStyle = '#254231';
+  octx.fillRect(0, 0, texSize, texSize);
+
+  const tiles = [];
+  const maxTileIdx = Math.pow(2, z) - 1;
+  for (let tx = tx0; tx <= tx1; tx++) {
+    for (let ty = ty0; ty <= ty1; ty++) {
+      if (ty < 0 || ty > maxTileIdx) continue;
+      const wrappedX = ((tx % (maxTileIdx + 1)) + (maxTileIdx + 1)) % (maxTileIdx + 1);
+      tiles.push({ tx, ty, wrappedX });
+    }
+  }
+
+  satCache.key = key;
+  satCache.canvas = off;
+  satCache.loading = tiles.length > 0;
+  satCache.loadedCount = 0;
+  satCache.totalCount = tiles.length;
+  satCache.failed = false;
+  updateSatStatusBadge();
+
+  let settled = 0;
+  const dxSpan = Math.max(1e-6, xMax - xMin);
+  const dySpan = Math.max(1e-6, yMax - yMin);
+
+  tiles.forEach(({ tx, ty, wrappedX }) => {
+    const img = new Image();
+    img.onload = () => {
+      if (satCache.key !== key) return;
+      const dx = ((tx - xMin) / dxSpan) * texSize;
+      const dy = ((ty - yMin) / dySpan) * texSize;
+      const dw = (1 / dxSpan) * texSize;
+      const dh = (1 / dySpan) * texSize;
+      octx.drawImage(img, dx, dy, dw, dh);
+      satCache.loadedCount += 1;
+      settled += 1;
+      if (settled >= tiles.length) satCache.loading = false;
+      updateSatStatusBadge();
+      if (state.activeView === 'terrain-3d') render3DTerrain();
+    };
+    img.onerror = () => {
+      if (satCache.key !== key) return;
+      settled += 1;
+      if (settled >= tiles.length) {
+        satCache.loading = false;
+        satCache.failed = satCache.loadedCount === 0;
+      }
+      updateSatStatusBadge();
+    };
+    img.src = `https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/${z}/${ty}/${wrappedX}`;
+  });
+
+  return off;
+}
+
+function mapTexturedTri(ctx, tex, p0, p1, p2) {
+  const denom = (p1.u - p0.u) * (p2.v - p0.v) - (p2.u - p0.u) * (p1.v - p0.v);
+  if (Math.abs(denom) < 1e-5) return;
+
+  const a = ((p1.sx - p0.sx) * (p2.v - p0.v) - (p2.sx - p0.sx) * (p1.v - p0.v)) / denom;
+  const b = ((p1.sy - p0.sy) * (p2.v - p0.v) - (p2.sy - p0.sy) * (p1.v - p0.v)) / denom;
+  const c = ((p2.sx - p0.sx) * (p1.u - p0.u) - (p1.sx - p0.sx) * (p2.u - p0.u)) / denom;
+  const d = ((p2.sy - p0.sy) * (p1.u - p0.u) - (p1.sy - p0.sy) * (p2.u - p0.u)) / denom;
+  const e = p0.sx - a * p0.u - c * p0.v;
+  const f = p0.sy - b * p0.u - d * p0.v;
+
+  // Expand clip triangle slightly from centroid to prevent subpixel hairline gaps
+  const cx = (p0.sx + p1.sx + p2.sx) / 3;
+  const cy = (p0.sy + p1.sy + p2.sy) / 3;
+  const expand = (px, py) => {
+    const dx = px - cx;
+    const dy = py - cy;
+    const len = Math.hypot(dx, dy) || 1;
+    return [px + (dx / len) * 0.55, py + (dy / len) * 0.55];
+  };
+  const [e0x, e0y] = expand(p0.sx, p0.sy);
+  const [e1x, e1y] = expand(p1.sx, p1.sy);
+  const [e2x, e2y] = expand(p2.sx, p2.sy);
+
+  ctx.save();
+  ctx.beginPath();
+  ctx.moveTo(e0x, e0y);
+  ctx.lineTo(e1x, e1y);
+  ctx.lineTo(e2x, e2y);
+  ctx.closePath();
+  ctx.clip();
+  ctx.transform(a, b, c, d, e, f);
+  ctx.drawImage(tex, 0, 0);
+  ctx.restore();
+}
+
 function projectPoint(wx, wy, wz, width, height) {
   const cosY = Math.cos(cam.yaw);
   const sinY = Math.sin(cam.yaw);
@@ -84,14 +254,14 @@ function projectPoint(wx, wy, wz, width, height) {
   };
 }
 
-function buildInterpolatedMesh(demGrid) {
+function buildInterpolatedMesh(demGrid, texSize = 640) {
   const n = Math.max(2, Math.round(Math.sqrt(demGrid.length)));
   const grid = Array.from({ length: n }, () => Array(n).fill(null));
   demGrid.forEach((c) => {
     if (c.row < n && c.col < n) grid[c.row][c.col] = c;
   });
 
-  const sub = 25; // 25x25 high-res surface mesh
+  const sub = 23; // 23x23 surface mesh for crisp, fast 3D satellite draping
   const pts = [];
   const minElev = state.studyArea?.demStats?.minElev ?? 0;
   const maxElev = state.studyArea?.demStats?.maxElev ?? 100;
@@ -137,7 +307,9 @@ function buildInterpolatedMesh(demGrid) {
       const wy = (i / (sub - 1) - 0.5) * 2.1;
       const elevNorm = (elev - minElev) / elevSpan;
       const wz = (elevNorm - 0.35) * 0.34 * cam.exaggeration;
-      row.push({ wx, wy, wz, elev, slope, nearest, elevNorm });
+      const u = (j / (sub - 1)) * texSize;
+      const v = (1 - i / (sub - 1)) * texSize;
+      row.push({ wx, wy, wz, u, v, elev, slope, nearest, elevNorm });
     }
     pts.push(row);
   }
@@ -160,17 +332,21 @@ export function render3DTerrain() {
   }
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
-  // Sky / studio backdrop gradient
+  // Studio dark sky gradient
   const bg = ctx.createLinearGradient(0, 0, 0, h);
-  bg.addColorStop(0, '#0b1715');
-  bg.addColorStop(0.55, '#132622');
-  bg.addColorStop(1, '#1a3530');
+  bg.addColorStop(0, '#07110f');
+  bg.addColorStop(0.55, '#0f1f1c');
+  bg.addColorStop(1, '#16302b');
   ctx.fillStyle = bg;
   ctx.fillRect(0, 0, w, h);
 
-  const { pts, sub, minElev, elevSpan } = buildInterpolatedMesh(state.studyArea.demGrid);
+  const isSatMode = cam.colorMode === 'satellite' || cam.colorMode === 'sat_risk';
+  const satTex = isSatMode ? ensureSatelliteTexture() : null;
+  updateSatStatusBadge();
 
-  // Project all mesh vertices
+  const texSize = satTex ? satTex.width : 640;
+  const { pts, sub, minElev, elevSpan } = buildInterpolatedMesh(state.studyArea.demGrid, texSize);
+
   const proj = pts.map((row) =>
     row.map((v) => ({
       ...v,
@@ -178,7 +354,6 @@ export function render3DTerrain() {
     }))
   );
 
-  // Build quad faces with depth & sun hillshade
   const sun = { x: -0.55, y: 0.45, z: 0.70 };
   const quads = [];
   for (let i = 0; i < sub - 1; i++) {
@@ -188,7 +363,6 @@ export function render3DTerrain() {
       const p11 = proj[i + 1][j + 1];
       const p01 = proj[i][j + 1];
 
-      // Surface normal in world space
       const ux = p01.wx - p00.wx;
       const uy = p01.wy - p00.wy;
       const uz = p01.wz - p00.wz;
@@ -199,11 +373,11 @@ export function render3DTerrain() {
       const ny = uz * vx - ux * vz;
       const nz = ux * vy - uy * vx;
       const nLen = Math.hypot(nx, ny, nz) || 1;
-      const shade = 0.68 + 0.48 * Math.max(0, (nx * sun.x + ny * sun.y + nz * sun.z) / nLen);
+      const sunDot = Math.max(0, (nx * sun.x + ny * sun.y + nz * sun.z) / nLen);
+      const shade = 0.68 + 0.48 * sunDot;
 
       const cell = p00.nearest;
       const inside = cell.inside !== false;
-      const baseRgb = inside ? getCellRgb(cell, minElev, elevSpan) : [51, 65, 85];
       const depth = (p00.depth + p10.depth + p11.depth + p01.depth) * 0.25;
       quads.push({
         p00,
@@ -213,7 +387,9 @@ export function render3DTerrain() {
         depth,
         inside,
         cell,
-        fill: shadeColor(baseRgb, inside ? shade : shade * 0.55),
+        shade,
+        sunDot,
+        baseRgb: inside ? getCellRgb(cell, minElev, elevSpan) : [51, 65, 85],
       });
     }
   }
@@ -222,18 +398,53 @@ export function render3DTerrain() {
 
   lastScreenCells = [];
   for (const q of quads) {
-    ctx.beginPath();
-    ctx.moveTo(q.p00.sx, q.p00.sy);
-    ctx.lineTo(q.p01.sx, q.p01.sy);
-    ctx.lineTo(q.p11.sx, q.p11.sy);
-    ctx.lineTo(q.p10.sx, q.p10.sy);
-    ctx.closePath();
-    ctx.fillStyle = q.fill;
-    ctx.fill();
-    if (cam.showGridLines) {
-      ctx.strokeStyle = q.inside ? 'rgba(15, 23, 42, 0.22)' : 'rgba(148, 163, 184, 0.12)';
-      ctx.lineWidth = 0.6;
-      ctx.stroke();
+    if (isSatMode && satTex && satCache.loadedCount > 0) {
+      mapTexturedTri(ctx, satTex, q.p00, q.p01, q.p11);
+      mapTexturedTri(ctx, satTex, q.p00, q.p11, q.p10);
+
+      // Apply directional 3D hillshade + optional outside-boundary mask / risk overlay
+      ctx.beginPath();
+      ctx.moveTo(q.p00.sx, q.p00.sy);
+      ctx.lineTo(q.p01.sx, q.p01.sy);
+      ctx.lineTo(q.p11.sx, q.p11.sy);
+      ctx.lineTo(q.p10.sx, q.p10.sy);
+      ctx.closePath();
+
+      if (!q.inside) {
+        ctx.fillStyle = 'rgba(11, 23, 21, 0.58)';
+        ctx.fill();
+      } else {
+        // Subtle hillshade shadow on back-facing slopes
+        const shadowAlpha = Math.max(0, 0.34 - q.sunDot * 0.36);
+        if (shadowAlpha > 0.02) {
+          ctx.fillStyle = `rgba(10, 18, 28, ${shadowAlpha.toFixed(2)})`;
+          ctx.fill();
+        }
+        if (cam.colorMode === 'sat_risk') {
+          const tintAlpha = q.cell.isWater ? 0.32 : q.cell.slope > 30 ? 0.42 : 0.16;
+          ctx.fillStyle = shadeColor(q.baseRgb, 1.0, tintAlpha);
+          ctx.fill();
+        }
+      }
+      if (cam.showGridLines) {
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.12)';
+        ctx.lineWidth = 0.5;
+        ctx.stroke();
+      }
+    } else {
+      ctx.beginPath();
+      ctx.moveTo(q.p00.sx, q.p00.sy);
+      ctx.lineTo(q.p01.sx, q.p01.sy);
+      ctx.lineTo(q.p11.sx, q.p11.sy);
+      ctx.lineTo(q.p10.sx, q.p10.sy);
+      ctx.closePath();
+      ctx.fillStyle = shadeColor(q.baseRgb, q.inside ? q.shade : q.shade * 0.55);
+      ctx.fill();
+      if (cam.showGridLines || !isSatMode) {
+        ctx.strokeStyle = q.inside ? 'rgba(15, 23, 42, 0.22)' : 'rgba(148, 163, 184, 0.12)';
+        ctx.lineWidth = 0.6;
+        ctx.stroke();
+      }
     }
   }
 
@@ -319,7 +530,6 @@ export function render3DTerrain() {
     }
   });
 
-  // Update hovered cell inspector if cursor is over canvas
   if (cam.hoverScreenX !== null && cam.hoverScreenY !== null) {
     let best = null;
     let bestDist = 36;
@@ -417,8 +627,8 @@ export function set3DColorMode(mode) {
   document.querySelectorAll('.t3d-mode-btn').forEach((btn) => {
     const active = btn.getAttribute('data-t3d-mode') === mode;
     btn.className = active
-      ? 't3d-mode-btn px-3 py-1.5 rounded-lg text-xs font-bold bg-emerald-600 text-white transition'
-      : 't3d-mode-btn px-3 py-1.5 rounded-lg text-xs font-semibold bg-white/10 text-slate-200 hover:bg-white/20 transition';
+      ? 't3d-mode-btn px-2.5 py-1.5 rounded-lg text-xs font-bold bg-emerald-600 text-white transition'
+      : 't3d-mode-btn px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-white/10 text-slate-200 hover:bg-white/20 transition';
   });
   render3DTerrain();
 }
@@ -445,7 +655,7 @@ export function toggle3DAutoRotate() {
 export function reset3DCamera() {
   cam.yaw = -0.68;
   cam.pitch = 0.56;
-  cam.zoom = 0.92;
+  cam.zoom = 0.94;
   cam.exaggeration = 2.0;
   const slider = document.getElementById('terrain3dExagSlider');
   if (slider) slider.value = '2.0';

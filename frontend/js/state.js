@@ -22,8 +22,8 @@ export const PAGE_META = {
     subtitle: 'Interactive susceptibility grid, custom polygon drawing & backend point-click inspector',
   },
   'terrain-3d': {
-    title: '3D Terrain & Susceptibility View',
-    subtitle: 'Interactive 3D DEM surface mesh colored by >30° slope susceptibility, water/flat zones & hotspots',
+    title: '3D Satellite Terrain & Susceptibility View',
+    subtitle: 'Interactive 3D DEM surface draped with live Satellite Imagery plus >30° slope & water/flat susceptibility overlays',
   },
   'ahp-analysis': {
     title: 'AHP & Weighted Overlay Analysis',
